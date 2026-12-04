@@ -1,5 +1,5 @@
 Tez Denetçi
-Copyright (C) 2026 Berkay Çelik <berkcel@gmail.com>
+Copyright (C) 2026 Berkay Çelik <info@berkaycelik.net>
 
 Tez Denetçi, Berkay Çelik tarafından akademik çalışmalarda dipnot, kaynakça
 ve biçim tutarlılığını denetlemek amacıyla tasarlanmış ve geliştirilmiştir.

@@ -45,7 +45,7 @@ Windows 10/11 · Python 3.10+ · PySide6, openpyxl, lxml, python-docx, RapidFuzz
 
 ## Lisans
 
-Copyright (C) 2026 Berkay Çelik <berkcel@gmail.com>
+Copyright (C) 2026 Berkay Çelik <info@berkaycelik.net>
 
 Tez Denetçi özgür bir yazılımdır. [GNU Affero Genel Kamu Lisansı](LICENSE.txt) sürüm 3 veya sonraki sürümleri (AGPL-3.0-or-later) ve [NOTICE](NOTICE.txt) dosyasındaki ek koşullar kapsamında dağıtılır. Program HİÇBİR GARANTİ OLMAKSIZIN sunulur.
 

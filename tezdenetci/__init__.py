@@ -2,6 +2,6 @@
 __version__ = '1.5.0'
 APP_NAME = 'Tez Denetçi'
 AUTHOR = 'Berkay Çelik'
-EMAIL = 'berkcel@gmail.com'
+EMAIL = 'info@berkaycelik.net'
 YEARS = '2026'
 SOURCE_URL = 'https://github.com/berquai/tez-denetci'
