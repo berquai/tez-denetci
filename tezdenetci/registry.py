@@ -34,6 +34,8 @@ class ExRow:
     dosya: str
     link: str
     source: object = None
+    sheet: str = ''       # okunan çalışma sayfası ('Excel'de göster' için)
+    link_col: str = ''    # köprünün bulunduğu sütun (E ya da F)
 
 
 def load_excel(path, sheet=None):
@@ -46,15 +48,55 @@ def load_excel(path, sheet=None):
         tam, kisa, kay = cell_rt(r[1]), cell_rt(r[2]), cell_rt(r[3])
         if not (tam.text.strip() or kisa.text.strip() or kay.text.strip()):
             continue
-        link = None
+        link, link_col = None, ''
         for c in r[4:6]:
-            if c.hyperlink is not None:
-                link = c.hyperlink.target
+            if c.hyperlink is not None and (c.hyperlink.target or c.hyperlink.location):
+                link, link_col = c.hyperlink.target or ('#' + c.hyperlink.location), c.column_letter
                 break
-        dosya = nfc(str(r[5].value).strip()) if len(r) > 5 and r[5].value else ''
+            f = _formula_link(c.value)
+            if f is not None:
+                link, link_col = f[0], c.column_letter
+                break
+        dv = r[5].value if len(r) > 5 else None
+        fl = _formula_link(dv)
+        if fl is not None:
+            dv = fl[1]          # =HYPERLINK("yol"; "ad") hücresinde dosya adı olarak görünen ad
+        dosya = nfc(str(dv).strip()) if dv else ''
         num = r[0].value
-        rows.append(ExRow(r[0].row, num, tam.strip(), kisa.strip(), kay.strip(), dosya, link))
+        rows.append(ExRow(r[0].row, num, tam.strip(), kisa.strip(), kay.strip(), dosya, link, sheet=ws.title,
+                          link_col=link_col))
     return rows
+
+
+def read_links(path, sheet, rows, cols=('E', 'F')):
+    """Kaydedilmiş dosyadan belirli satırların köprüleri: {satır: (köprü, sütun)} ('Köprüyü denetle' için)."""
+    wb = openpyxl.load_workbook(path)
+    ws = wb[sheet] if sheet and sheet in wb.sheetnames else wb.worksheets[0]
+    out = {}
+    for r in rows:
+        out[r] = (None, '')
+        for c in cols:
+            cell = ws[f'{c}{r}']
+            if cell.hyperlink is not None and (cell.hyperlink.target or cell.hyperlink.location):
+                out[r] = (cell.hyperlink.target or '#' + cell.hyperlink.location, c)
+                break
+            f = _formula_link(cell.value)
+            if f is not None:
+                out[r] = (f[0], c)
+                break
+    return out
+
+
+_HYPERLINK = re.compile(r'^=\s*HYPERLINK\(\s*"([^"]*)"\s*(?:[;,]\s*"([^"]*)"\s*)?', re.I)
+
+
+def _formula_link(v):
+    """=HYPERLINK("yol"; "görünen ad") formülü → (yol, ad). Yol başka hücreden hesaplanıyorsa ('=HYPERLINK(B2)')
+    ('?', None) döner: köprü var ama program değerini okuyamaz."""
+    if not isinstance(v, str) or not v.lstrip().upper().startswith(('=HYPERLINK(', '= HYPERLINK(')):
+        return None
+    m = _HYPERLINK.match(v.strip())
+    return (m.group(1), m.group(2)) if m else ('?', None)
 
 # ---------------------------------------------------------------- atıf kalıbı ayrıştırma
 
@@ -399,6 +441,21 @@ def build_registry(rows):
             r.source = cands[0]
             cands[0].rows.append(r)
     for s in sources:
+        if not s.kisa.text:
+            # kaynağın ilk satırında KISA sütunu boşsa sonraki satırlarda en çok kullanılan kısa biçim alınır;
+            # yoksa kısa başlık (kitap italiği) bulunamaz ve kısa dipnot önerisi boş kalır
+            from collections import Counter
+            stems = Counter()
+            first = {}
+            for r in s.rows:
+                if r.kisa.text:
+                    st = split_locator(r.kisa)[0]
+                    stems[st.text] += 1
+                    first.setdefault(st.text, st)
+            if stems:
+                s.kisa = first[stems.most_common(1)[0][0]]
+                if s.tip == 'kitap':
+                    s.title_short = _short_title(s.kisa.text, s.tam.text)
         s.gazete = s.tip == 'makale' and (is_gazete(s.tam.text) or is_gazete(s.kay.text))
         s.tez = bool(TEZ_RE.search(s.tam.text) or TEZ_RE.search(s.kay.text))
         s.tam_mask = expected_mask(s.tam.text, s.tip, s.title_short)

@@ -30,6 +30,9 @@ jobs:
           $p = Start-Process sinama\TezDenetci\TezDenetci.exe -ArgumentList '--selftest' -PassThru
           $p | Wait-Process -Timeout 120
           Get-Content sinama\TezDenetci\selftest.txt
+          if (-not (Select-String -Path sinama\TezDenetci\selftest.txt -Pattern 'SELFTEST: OK' -SimpleMatch -Quiet)) {
+            Write-Error 'Öz-sınama başarısız'; exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: TezDenetci-Windows

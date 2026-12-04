@@ -102,7 +102,8 @@ def main():
             '--collect-submodules', 'tezdenetci']
     if os.name == 'nt':
         args += ['--version-file', 'version_info.txt', '--hidden-import', 'win32com.client',
-                 '--hidden-import', 'win32gui', '--hidden-import', 'win32con']
+                 '--hidden-import', 'win32gui', '--hidden-import', 'win32con',
+                 '--hidden-import', 'win32api', '--hidden-import', 'win32process']
     for m in DISLA:
         args += ['--exclude-module', m]
     pyi.run(args + ['baslat.py'])

@@ -4,9 +4,7 @@ from dataclasses import dataclass, field
 from rapidfuzz import fuzz
 from .common import RText, norm, tr_sort_key
 from .registry import expected_mask, GAZETTES
-from .rules import caps_issues, title_regions, _q
-
-VERIFIED_UNTIL = 500   # kullanıcı: Excel'in ilk 500 satırı gözle kontrol edildi
+from .rules import caps_issues, title_regions, _q, Finding
 
 
 @dataclass
@@ -17,8 +15,13 @@ class BibEntry:
     changes: list = field(default_factory=list)
     flags: list = field(default_factory=list)
     first_num: int = 0
-    verified: bool = False
     key: tuple = ()
+    findings: list = field(default_factory=list)   # arayüz ve rapor aynı nesneleri kullanır (bulgu kaldırma için)
+
+    def make_findings(self):
+        self.findings = ([Finding('oneri', 'Otomatik düzeltme', 'kaynakca', self.source.sid, 'Otomatik: ' + c)
+                          for c in self.changes] +
+                         [Finding('uyari', 'Kontrol et', 'kaynakca', self.source.sid, x) for x in self.flags])
 
 
 def _repl(rt, a, b, s):
@@ -115,7 +118,7 @@ def build_bibliography(A):
             flags.append('Tez girdisinde enstitü / anabilim dalı / şehir eksik (danışman isteği)')
         from .common import curly
         new = curly(new)
-        e = BibEntry(s, s.kay.strip(), new, changes, flags, first, 0 < first <= VERIFIED_UNTIL)
+        e = BibEntry(s, s.kay.strip(), new, changes, flags, first)
         e.key = bib_key(new.text)
         entries.append(e)
     entries.sort(key=lambda e: e.key)
@@ -137,6 +140,8 @@ def build_bibliography(A):
             if fuzz.ratio(na, nb) >= 95:
                 e.flags.append(f'Olası mükerrer: {f.source.sid} ile çok benzer')
                 f.flags.append(f'Olası mükerrer: {e.source.sid} ile çok benzer')
+    for e in entries:
+        e.make_findings()
     return entries
 
 
@@ -234,18 +239,27 @@ def export_docx(entries, template_path, out_path, style_id='akaynaka', heading='
 
 def _strip_footnotes(path):
     """Şablondan gelen tez dipnotlarını pakettan temizler (yalnızca ayırıcılar kalır)."""
-    import zipfile, shutil, tempfile
+    import os, zipfile, tempfile
     from lxml import etree
     W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
-    tmp = tempfile.mktemp(suffix='.docx')
-    with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as zout:
-        for item in zin.infolist():
-            data = zin.read(item.filename)
-            if item.filename in ('word/footnotes.xml', 'word/endnotes.xml'):
-                root = etree.fromstring(data)
-                for fn in list(root):
-                    if fn.get(W + 'type') is None:
-                        root.remove(fn)
-                data = etree.tostring(root, xml_declaration=True, encoding='UTF-8', standalone=True)
-            zout.writestr(item, data)
-    shutil.move(tmp, path)
+    # geçici dosya hedefle aynı klasörde: os.replace atomik olur, mktemp'in ad yarışı da olmaz
+    fd, tmp = tempfile.mkstemp(suffix='.docx', dir=os.path.dirname(os.path.abspath(path)))
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename in ('word/footnotes.xml', 'word/endnotes.xml'):
+                    root = etree.fromstring(data)
+                    for fn in list(root):
+                        if fn.get(W + 'type') is None:
+                            root.remove(fn)
+                    data = etree.tostring(root, xml_declaration=True, encoding='UTF-8', standalone=True)
+                zout.writestr(item, data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise

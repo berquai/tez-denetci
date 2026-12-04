@@ -35,16 +35,20 @@ def masked(rt, mask):
     return RText(rt.text, [bool(m) if m is not None else rt.ital[k] for k, m in enumerate(mask)])
 
 
-def export_xlsx(A, path):
+def export_xlsx(A, path, hidden=()):
+    """hidden: kaldırılan bulgular; sayılmaz, düzeltmeleri uygulanmaz."""
+    from .rules import skipped_ops
+    skip = skipped_ops(A.findings, hidden)
+    hidden_ids = {id(f) for f in hidden}
     wb = Workbook()
     ws = wb.active
     ws.title = 'Dipnotlar (Word)'
     head = ['', 'TAM DİPNOT', 'KISA DİPNOT', 'KAYNAKÇA', 'KAYNAK', 'DOSYA ADI', 'KİMLİK', 'BULGU', 'OLMASI GEREKEN']
     ws.append(head)
-    by_fn = Counter(f.ref for f in A.findings if f.where == 'dipnot')
+    by_fn = Counter(f.ref for f in A.findings if f.where == 'dipnot' and id(f) not in hidden_ids)
     for f in A.doc.footnotes:
         cits = A.fn_cits.get(f.num, [])
-        fixed = A.fixed_footnote(f.num) if A.fn_ops.get(f.num) else None
+        fixed = A.fixed_footnote(f.num, skip) if A.fn_ops.get(f.num) else None
         first = cits[0] if cits else None
         rows = []
         rt = f.rt.strip()
@@ -63,7 +67,7 @@ def export_xlsx(A, path):
         for k, row in enumerate(rows):
             ws.append(row + [by_fn.get(f.num, 0) if k == 0 else None, rich(fixed.strip()) if (fixed and k == 0) else None])
             r = ws.max_row
-            if row[4]:
+            if row[4] and row[4] != '?':       # '?': değeri okunamayan =HYPERLINK formülü
                 c = ws.cell(r, 5)
                 c.value = 'KAYNAK GÖSTER'
                 c.hyperlink = row[4]
@@ -77,7 +81,7 @@ def export_xlsx(A, path):
                 'İLK DİPNOT (EXCEL)', 'KULLANIM', 'KISA BİÇİM SAYISI', 'WORD’DE İLK', 'NOT'])
     ex_notes = defaultdict(list)
     for f in A.excel_findings:
-        if f.ref is not None:
+        if f.ref is not None and id(f) not in hidden_ids:
             ex_notes[f.ref].append(f.msg)
     for s in A.sources:
         nums = [r.num for r in s.rows if isinstance(r.num, int)]
@@ -90,7 +94,7 @@ def export_xlsx(A, path):
                     min(nums) if nums else None, len(s.rows), len(s.kisa_variants),
                     A.src_first.get(s.sid), ' | '.join(dict.fromkeys(notes)) or None])
         r = ws2.max_row
-        if s.link:
+        if s.link and s.link != '?':
             c = ws2.cell(r, 8)
             c.value = 'KAYNAK GÖSTER'
             c.hyperlink = s.link

@@ -1,0 +1,36 @@
+# --- Python ortamı ve derleme çıktıları (paketle.py bunları yeniden üretir) ---
+.venv/
+venv/
+__pycache__/
+*.pyc
+build/
+dist/
+cikti/
+sinama/
+*.spec
+version_info.txt
+Kullanim_Kilavuzu.html
+kaynak_kod.zip
+*.exe
+*.zip
+
+# --- Kişisel çalışma dosyaları: tez, kaynak listesi, kaynaklar asla depoya girmez ---
+*.docx
+*.doc
+*.xlsx
+*.xls
+*.pdf
+*.tezdenetci.json
+ayarlar.ini
+selftest.txt
+TASINABILIR.txt
+Tüm Kaynaklar/
+Tum Kaynaklar/
+
+# --- İşletim sistemi ve düzenleyici artıkları ---
+Thumbs.db
+desktop.ini
+.DS_Store
+~$*
+.vscode/
+.idea/

@@ -4,7 +4,7 @@ import time
 from .docx_reader import read_docx, read_styles
 from .registry import load_excel, build_registry
 from .rules import Auditor
-from .files_audit import audit_files
+from .files_audit import audit_files, audit_links
 
 
 def run_audit(docx_path, xlsx_path, folder=None, sheet='Sayfa1', progress=None):
@@ -26,8 +26,11 @@ def run_audit(docx_path, xlsx_path, folder=None, sheet='Sayfa1', progress=None):
     A.file_findings = []
     A.source_paths = {}
     if folder:
-        step('Kaynak klasörü denetleniyor…')
+        step('Kaynak klasörü ve köprüler denetleniyor…')
         audit_files(A, folder, os.path.dirname(os.path.abspath(xlsx_path)))
+    else:
+        step('Köprüler denetleniyor…')
+        audit_links(A, os.path.dirname(os.path.abspath(xlsx_path)))
     A.elapsed = time.time() - t0
     return A
 

@@ -69,13 +69,35 @@ def _run_sup(r):
     return rs is not None and rs.get(W + 'val') in FNREF_STYLES
 
 
+MC_FALLBACK = '{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback'
+
+
+def _in_fallback(el):
+    """Şekil/metin kutusunun eski Word kopyası (mc:Fallback) içinde mi? Bu kopya ikinci kez sayılmaz."""
+    return any(a.tag == MC_FALLBACK for a in el.iterancestors())
+
+
+def _paragraphs(root):
+    return [p for p in root.iter(W + 'p') if not _in_fallback(p)]
+
+
+def _own_runs(p):
+    """Yalnızca bu paragrafın kendi parçaları; içindeki metin kutusu paragrafları ayrıca okunur."""
+    for r in p.iter(W + 'r'):
+        owner = r.getparent()
+        while owner is not None and owner.tag != W + 'p':
+            owner = owner.getparent()
+        if owner is p:
+            yield r
+
+
 def _para_runs(p):
     """Paragraf içindeki metin parçaları ve dipnot referansları, belge sırasıyla.
     Öğeler: (tür, değer, italik, üst simge)"""
     items = []
     ps = p.find(W + 'pPr/' + W + 'pStyle')
     p_it = PARA_ITALIC.get(ps.get(W + 'val'), False) if ps is not None else False
-    for r in p.iter(W + 'r'):
+    for r in _own_runs(p):
         it = _run_italic(r, p_it)
         sup = _run_sup(r)
         for ch in r:
@@ -128,12 +150,19 @@ ABBR = r'(?:vb|vd|bkz|s|ss|C|S|No|Dr|Prof|Doç|Yrd|Çev|Der|Haz|Ed|örn|yy|Bkz|M
 SENT_SPLIT = re.compile(r'(?<!\b' + r')(?<!\b'.join(['vb', 'vd', 'bkz', 'ss', 'No', 'Dr', 'Prof', 'Doç', 'Çev', 'Der', 'Haz', 'Ed', 'örn', 'vs', 'Ltd', 'Inc']) + r')(?<!\b[A-ZÇĞİÖŞÜa-z])([.!?…]["”’)]*)(\s+)(?=[A-ZÇĞİÖŞÜ0-9“"(])')
 
 
+def _read_parts(path, names):
+    """Paket parçalarını okuyup dosyayı hemen bırakır (Word kaydederken dosya kilitli kalmasın)."""
+    with zipfile.ZipFile(path) as z:
+        have = set(z.namelist())
+        return {n: z.read(n) for n in names if n in have}
+
+
 def read_docx(path):
-    z = zipfile.ZipFile(path)
-    doc = etree.fromstring(z.read('word/document.xml'))
+    parts = _read_parts(path, ('word/document.xml', 'word/styles.xml', 'word/footnotes.xml'))
+    doc = etree.fromstring(parts['word/document.xml'])
     FNREF_STYLES.clear()
     try:
-        st_xml = etree.fromstring(z.read('word/styles.xml'))
+        st_xml = etree.fromstring(parts['word/styles.xml'])
         load_style_italics(st_xml)
         for sty in st_xml.findall(W + 'style'):
             nm = sty.find(W + 'name')
@@ -142,14 +171,14 @@ def read_docx(path):
     except Exception:
         CHAR_ITALIC.clear()
         PARA_ITALIC.clear()
-    fxml = etree.fromstring(z.read('word/footnotes.xml')) if 'word/footnotes.xml' in z.namelist() else None
+    fxml = etree.fromstring(parts['word/footnotes.xml']) if 'word/footnotes.xml' in parts else None
     fn_rt = {}
     if fxml is not None:
         for f in fxml.findall(W + 'footnote'):
             if f.get(W + 'type'):
                 continue
             runs = []
-            for p_i, p in enumerate(f.findall('.//' + W + 'p')):
+            for p_i, p in enumerate(_paragraphs(f)):
                 if p_i:
                     runs.append((' ', False))
                 for kind, val, it, sup in _para_runs(p):
@@ -158,7 +187,7 @@ def read_docx(path):
             fn_rt[f.get(W + 'id')] = RText.from_runs(runs)
 
     body_el = doc.find(W + 'body')
-    paras = list(body_el.iter(W + 'p'))
+    paras = _paragraphs(body_el)
     footnotes, body, bib, headings = [], [], [], []
     in_bib = False
     in_body = False
@@ -235,8 +264,8 @@ def read_docx(path):
 def read_styles(path):
     """Dipnot, kaynakça ve gövde biçemlerinin yazı tipi ve puntosu (basedOn zinciri izlenir)."""
     from collections import Counter
-    z = zipfile.ZipFile(path)
-    st = etree.fromstring(z.read('word/styles.xml'))
+    parts = _read_parts(path, ('word/styles.xml', 'word/footnotes.xml'))
+    st = etree.fromstring(parts['word/styles.xml'])
     styles = {s.get(W + 'styleId'): s for s in st.findall(W + 'style')}
     dfont, dsz = 'Times New Roman', 12.0
     dd = st.find(W + 'docDefaults/' + W + 'rPrDefault/' + W + 'rPr')
@@ -265,8 +294,8 @@ def read_styles(path):
         return font or dfont, size or dsz
 
     fn_style = None
-    if 'word/footnotes.xml' in z.namelist():
-        fx = etree.fromstring(z.read('word/footnotes.xml'))
+    if 'word/footnotes.xml' in parts:
+        fx = etree.fromstring(parts['word/footnotes.xml'])
         c = Counter()
         for p in fx.iter(W + 'p'):
             ps = p.find(W + 'pPr/' + W + 'pStyle')

@@ -19,6 +19,26 @@ EN_SMALL = {'a', 'an', 'the', 'and', 'but', 'or', 'nor', 'for', 'so', 'yet', 'as
             'towards', 'under', 'against', 'across', 'beyond', 'versus', 'de', 'la', 'le', 'les', 'des', 'du', 'und',
             'der', 'die', 'das', 'von', 'zu', 'et', 'en', 'à', 'y', 'del', 'di', 'van', 'den', 'al', 'el', 'e', 'i', 'sur', 'aux', 'dans', 'pour', 'per', 'da', 'do', 'dos', 'das', 'para', 'con'}
 SMALL = TR_SMALL | EN_SMALL
+# görünmez karakter bulgularının açıklaması (ne olduğu, nereden geldiği, Word'de topluca nasıl temizleneceği)
+INVISIBLE_HELP = {
+    '\xa0': 'Bölünmez boşluk (NBSP, U+00A0) normal boşluk gibi görünür ama Word satırı orada bölmez ve iki yana yaslı '
+            'paragrafta genişlemez; satır sonlarında kopukluk ya da sıkışık aralık yapar. Çoğunlukla web sayfası, '
+            'kütüphane kataloğu, PDF ya da Excel’den kopyalanan metinle gelir (Word’de Ctrl+Shift+Boşluk ile de girilir). '
+            'Görmek için Word’de ¶ (Ctrl+Shift+8): normal boşluk nokta (·), bölünmez boşluk küçük daire (°) görünür. '
+            'Topluca temizlemek için Word’de Ctrl+H, Aranan: ^s, Yeni değer: bir boşluk, Tümünü Değiştir. '
+            '“s. 15” gibi yerlerde bilerek kullandıysanız bulguyu kaldırın.',
+    '​': 'Sıfır genişlikli boşluk (U+200B) hiç yer kaplamaz, görünmez; çoğunlukla web’den kopyalanan metinle gelir. '
+         'Word’de Ctrl+H, Aranan: ^u8203, Yeni değer: boş, Tümünü Değiştir.',
+    '­': 'Yumuşak tire (U+00AD) yalnız satır sonunda görünen isteğe bağlı tiredir; PDF’ten kopyalamada sık gelir. '
+         'Word’de Ctrl+H, Aranan: ^-, Yeni değer: boş.',
+    ' ': 'İnce boşluk (U+2009) normal boşluktan dardır; çoğunlukla PDF ya da yayınevi metninden kopyalanır. '
+         'Word’de Ctrl+H, Aranan: ^u8201, Yeni değer: bir boşluk.',
+    ' ': 'Dar bölünmez boşluk (U+202F): bölünmez boşluğun dar biçimi; Fransızca metinlerden ve bazı PDF’lerden gelir. '
+         'Word’de Ctrl+H, Aranan: ^u8239, Yeni değer: bir boşluk.',
+    '﻿': 'BOM karakteri (U+FEFF) dosya başında kalması gereken görünmez bir işarettir; metin dosyasından kopyalamayla gelir. '
+         'Word’de Ctrl+H, Aranan: ^u65279, Yeni değer: boş.',
+    '\t': 'Sekme karakteri (Tab); dipnot ya da kaynakça metninde boşluk yerine kullanılmış. Word’de Ctrl+H, Aranan: ^t.',
+}
 EN_HINT = re.compile(r'\b(the|and|of|for|in|on|from|with|to)\b')
 INVISIBLE = {'\xa0': 'bölünmez boşluk', '​': 'sıfır genişlikli boşluk', '­': 'yumuşak tire',
              ' ': 'ince boşluk', ' ': 'dar bölünmez boşluk', '﻿': 'BOM karakteri', '\t': 'sekme'}
@@ -35,6 +55,8 @@ class Finding:
     fix_note: str = ''
     detail: str = ''
     fix: object = None       # tek başına önerilen RText (ör. eksik kaynakça girdisi)
+    ops: list = None         # bu bulgunun ürettiği FixOp'lar (bulgu kaldırılınca düzeltmesi de uygulanmaz)
+    rows: list = None        # Excel bulgusunun ilgilendirdiği hücreler [(satır, sütun harfi)]; satırlar arası gezinti için
 
 
 @dataclass
@@ -43,6 +65,28 @@ class FixOp:
     a: int
     b: int
     val: object   # bool | RText
+
+
+def link_ops(fnd, ops):
+    """Her bulguya kendi düzeltmelerini bağlar: tek bulguda hepsi, birden çokta aralığı bulguya dokunanlar."""
+    for f in fnd:
+        if f.ops is not None:
+            continue
+        if len(fnd) == 1:
+            f.ops = list(ops or [])
+        else:
+            f.ops = [o for o in ops or [] if any(o.a < b and a < o.b or a <= o.a <= b and o.a == o.b
+                                                 for a, b in f.spans)]
+
+
+def skipped_ops(findings, hidden):
+    """Yalnızca kaldırılmış bulgulara ait düzeltmelerin id() kümesi (kalan bir bulgu da istiyorsa uygulanır)."""
+    hidden = {id(f) for f in hidden}
+    drop, keep = set(), set()
+    for f in findings:
+        for o in f.ops or []:
+            (drop if id(f) in hidden else keep).add(id(o))
+    return drop - keep
 
 
 def apply_ops(rt, ops):
@@ -239,6 +283,9 @@ def italic_findings(rt, a, b, exp, where, ref, label=''):
     for k in range(len(seg)):
         if exp[k] is not None:
             ops.append(FixOp('ital', a + k, a + k + 1, exp[k]))
+    # her bulgu yalnızca kendi aralığındaki italik değişikliklerine bağlıdır
+    for x in fnd:
+        x.ops = [o for o in ops if any(s <= o.a < e for s, e in x.spans) and o.val != rt.ital[o.a]]
     # ek: kesme + ek italik kalmışsa (beklenen None olsa da) kontrol
     return fnd, ops
 
@@ -301,7 +348,7 @@ def text_findings(rt, where, ref, majority):
     for ch, name in INVISIBLE.items():
         for m in re.finditer(re.escape(ch), t):
             fnd.append(Finding('uyari', 'Görünmez karakter', where, ref, f'{name} var (görünmez; Word’de satır kırılmasını etkiler)',
-                               [(m.start(), m.end())]))
+                               [(m.start(), m.end())], detail=INVISIBLE_HELP.get(ch, '')))
             ops.append(FixOp('repl', m.start(), m.end(), RText.plain('' if ch in '​­﻿' else ' ')))
     for m in re.finditer(r'(?<=\S) {2,}(?=\S)', t):
         fnd.append(Finding('uyari', 'Boşluk', where, ref, 'Çift boşluk', [(m.start(), m.end())]))
@@ -395,16 +442,17 @@ def typo_vs_filename(src):
     out = []
     if not src.dosya:
         return out
-    fw = set(re.findall(r'[a-zçğıöşüâîû]{6,}', tr_lower(src.dosya)))
+    # dosya adları çoğunlukla Türkçe harfsiz yazılır (Osmanlı → osmanli): karşılaştırma harfler katlanarak yapılır
+    fold = str.maketrans('âîûıçğöşü', 'aiuicgosu')
+    fw = {f.translate(fold) for f in re.findall(r'[a-zçğıöşüâîû]{6,}', tr_lower(src.dosya))}
     tw = re.findall(r'[A-Za-zÇĞİÖŞÜçğıöşüâîû]{6,}', src.tam.text + ' ' + src.kay.text)
     seen = set()
     for w in tw:
-        lw = tr_lower(w)
+        lw = tr_lower(w).translate(fold)
         if lw in fw or lw in seen:
             continue
         for f in fw:
-            fold = str.maketrans('âîû', 'aiu')
-            if lw.translate(fold) == f.translate(fold) or lw.startswith(f) or f.startswith(lw):
+            if lw.startswith(f) or f.startswith(lw):
                 continue
             if abs(len(f) - len(lw)) <= 1 and Levenshtein.distance(f, lw) == 1 and lw[0] == f[0]:
                 seen.add(lw)
@@ -484,6 +532,7 @@ class Auditor:
         self.src_bib = {}
 
     def add(self, fnd, ops=None, store=None, key=None):
+        link_ops(fnd, ops)
         self.findings.extend(fnd)
         if ops and store is not None:
             store[key].extend(ops)
@@ -515,15 +564,16 @@ class Auditor:
                         self.add([Finding('hata', 'İlk kullanım', 'dipnot', num,
                                           'Bu kaynak tezde ilk kez burada geçiyor ama KISA dipnot yazılmış. Tam dipnot olmalı.',
                                           [(c.start, c.end)])],
-                                 [FixOp('repl', c.start, c.end, newrt)], self.fn_ops, num)
+                                 [FixOp('repl', c.start, c.end, newrt)] if s.tam.text else None, self.fn_ops, num)
                 else:
                     if c.form == 'tam':
                         first = lst[0][0]
                         newrt = RText(s.kisa.text, [bool(x) for x in (s.kisa_mask or [False] * len(s.kisa.text))])
+                        # kütükte kısa biçim yoksa öneri verilmez (boş öneri atfı silerdi)
                         self.add([Finding('hata', 'İlk kullanım', 'dipnot', num,
                                           f'Bu kaynak ilk kez {first}. dipnotta geçti; burada KISA dipnot olmalı.',
                                           [(c.start, c.end)])],
-                                 [FixOp('repl', c.start, c.end, newrt)], self.fn_ops, num)
+                                 [FixOp('repl', c.start, c.end, newrt)] if s.kisa.text else None, self.fn_ops, num)
         # her dipnotun iç denetimi
         lead = self.maj['lead_space']
         for f in doc.footnotes:
@@ -882,11 +932,10 @@ class Auditor:
             iss = caps_issues(t, regs)
             if iss:
                 lower_title_entries += 1
-                for a, b2, w, sug in iss:
-                    self.bib_ops[i].append(FixOp('repl', a, b2, RText.plain(sug)))
                 self.add([Finding('hata', 'Büyük harf', 'kaynakca', i,
                                   f'Başlıkta {len(iss)} kelime küçük harfle başlıyor: ' + ', '.join(_q(w, 20) for _, _, w, _ in iss[:6]) +
-                                  ('…' if len(iss) > 6 else ''), [(a, b2) for a, b2, _, _ in iss])])
+                                  ('…' if len(iss) > 6 else ''), [(a, b2) for a, b2, _, _ in iss])],
+                         [FixOp('repl', a, b2, RText.plain(sug)) for a, b2, w, sug in iss], self.bib_ops, i)
         self.bib_caps_count = lower_title_entries
         # sıralama
         keys = [self._bib_key(b.rt.text.split(', ')[0]) for b in bib]
@@ -952,19 +1001,21 @@ class Auditor:
             first = lst[0]
             if not first.tam.text.strip():
                 ex.append(Finding('hata', 'İlk kullanım', 'excel', first.row,
-                                  f'Excel {eff[first.row]}. dipnot: kaynağın ilk kullanımı ama tam dipnot sütunu boş (kısa: {_q(first.kisa.text, 70)})'))
+                                  f'Excel {eff[first.row]}. dipnot: kaynağın ilk kullanımı ama tam dipnot sütunu boş (kısa: {_q(first.kisa.text, 70)})',
+                                  rows=[(first.row, 'B')]))
             for r in lst[1:]:
                 if r.tam.text.strip():
                     ex.append(Finding('hata', 'İlk kullanım', 'excel', r.row,
                                       f'Excel {eff[r.row]}. dipnot: kaynak ilk kez {eff[first.row]}. dipnotta geçti; burada yeniden TAM künye yazılmış',
-                                      detail=_esc(r.tam.text[:300])))
+                                      detail=_esc(r.tam.text[:300]), rows=[(r.row, 'B')]))
             names = Counter(r.dosya for r in lst if r.dosya)
             if len(names) > 1:
                 ex.append(Finding('uyari', 'Dosya bağlantısı', 'excel', first.row,
                                   f'{sid}: aynı kaynak {len(names)} farklı dosya adıyla bağlanmış — biri kırık köprü olabilir',
                                   detail='<br>'.join(f'{_esc(k)} <span class="cnt">×{v}</span> (dipnot ' +
                                                      ', '.join(str(eff[r.row]) for r in lst if r.dosya == k)[:80] + ')'
-                                                     for k, v in names.most_common())))
+                                                     for k, v in names.most_common()),
+                                  rows=[(r.row, 'F') for r in lst if r.dosya]))
         # kısa biçim varyantları
         for s in self.sources:
             stems = Counter()
@@ -974,8 +1025,16 @@ class Auditor:
             if len(stems) > 1:
                 ex.append(Finding('uyari', 'Kısa dipnot tutarlılığı', 'excel', s.rows[0].row,
                                   f'{s.sid}: kısa dipnot {len(stems)} farklı biçimde yazılmış',
-                                  detail='<br>'.join(f'{_esc(k)} <span class="cnt">×{v}</span>' for k, v in stems.most_common())))
+                                  detail='<br>'.join(f'{_esc(k)} <span class="cnt">×{v}</span>' for k, v in stems.most_common()),
+                                  rows=[(r.row, 'C') for r in by_src.get(s.sid, []) if r.kisa.text]))
         # italik ve büyük harf (Excel hücreleri)
+        COL = {'tam': ('B', 'tam'), 'kaynakça': ('D', 'kay'), 'kısa': ('C', 'kisa')}
+
+        def cell_of(s, lbl):
+            """Kaynağın bu sütunu dolu ilk satırı (kaynak kök metni oradan alınmıştır)."""
+            col, fld = COL[lbl]
+            r = next((r for r in s.rows if getattr(r, fld).text.strip()), s.rows[0])
+            return [(r.row, col)]
         for s in self.sources:
             for lbl, rt, mask, tip in (('tam', s.tam, s.tam_mask, s.tip), ('kaynakça', s.kay, s.kay_mask, s.tip),
                                        ('kısa', s.kisa, s.kisa_mask, 'kisa_makale' if s.tip == 'makale' else s.tip)):
@@ -986,65 +1045,83 @@ class Auditor:
                         sure = any(g in rt.text[a0:b0] for g in GAZETTES) or s.tip == 'makale' or (s.title_short and norm(s.title_short) in norm(rt.text[a0:b0]))
                         ex.append(Finding('hata' if sure else 'uyari', 'İtalik', 'excel', s.rows[0].row,
                                           f'{s.sid} ({lbl}): {_q(rt.text[a0:b0])} italik olmalı (hücrede düz)',
-                                          detail=RText(rt.text, rt.ital).to_html([(a0, b0, 'm-err')])))
+                                          detail=RText(rt.text, rt.ital).to_html([(a0, b0, 'm-err')]), rows=cell_of(s, lbl)))
                 regs_x = title_regions(rt.text, mask, tip)
                 if s.gazete:
                     regs_x = [(a, b) for a, b in regs_x if rt.text[a - 1:a] != '“']
                 iss = caps_issues(rt.text, regs_x)
                 if iss:
                     ex.append(Finding('hata', 'Büyük harf', 'excel', s.rows[0].row,
-                                      f'{s.sid} ({lbl}): ' + ', '.join(_q(w, 25) for _, _, w, _ in iss[:6])))
+                                      f'{s.sid} ({lbl}): ' + ', '.join(_q(w, 25) for _, _, w, _ in iss[:6]), rows=cell_of(s, lbl)))
             for w, f_ in typo_vs_filename(s):
                 ex.append(Finding('uyari', 'Yazım', 'excel', s.rows[0].row,
-                                  f'{s.sid}: künyedeki {_q(w)} ile dosya adındaki {_q(f_)} arasında 1 harf fark var — biri yazım hatası olabilir'))
+                                  f'{s.sid}: künyedeki {_q(w)} ile dosya adındaki {_q(f_)} arasında 1 harf fark var — biri yazım hatası olabilir',
+                                  rows=cell_of(s, 'tam') + [(cell_of(s, 'tam')[0][0], 'F')]))
+        LBL_COL = {'tam': 'B', 'kısa': 'C', 'kaynakça': 'D'}
         # tırnak / kesme (tüm Excel)
-        qrows = []
+        qrows, qcells = [], []
         for r in rows:
             for lbl, rt in (('tam', r.tam), ('kısa', r.kisa), ('kaynakça', r.kay)):
                 fq, _ = quote_findings(rt, 'excel', r.row)
                 for x in fq:
                     a0 = x.spans[0][0]
-                    qrows.append(f'{eff[r.row]}. dipnot ({lbl}): …{_esc(rt.text[max(0, a0 - 25):a0])}<mark class="m-hata">{_esc(rt.text[a0])}</mark>{_esc(rt.text[a0 + 1:a0 + 25])}… → {_esc(x.fix_note)}')
+                    qrows.append(f'{r.row}. satır, {eff[r.row]}. dipnot ({lbl}): …{_esc(rt.text[max(0, a0 - 25):a0])}<mark class="m-hata">{_esc(rt.text[a0])}</mark>{_esc(rt.text[a0 + 1:a0 + 25])}… → {_esc(x.fix_note)}')
+                if fq:
+                    qcells.append((r.row, LBL_COL[lbl]))
         if qrows:
             ex.append(Finding('hata', 'Tırnak ve kesme', 'excel', None,
                               f'{len(qrows)} yerde düz ya da ters yönlü tırnak/kesme var (web adresi ve DOI hariç)',
-                              detail='<br>'.join(qrows[:300])))
+                              detail='<br>'.join(qrows[:300]), rows=qcells))
         # görünmez karakter
         nb = Counter()
+        nbcells = []
         for r in rows:
             for lbl, rt in (('tam', r.tam), ('kısa', r.kisa), ('kaynakça', r.kay)):
                 if '\xa0' in rt.text:
                     nb[lbl] += 1
+                    nbcells.append((r.row, LBL_COL[lbl]))
         if nb:
             ex.append(Finding('uyari', 'Görünmez karakter', 'excel', None,
                               'Bölünmez boşluk (NBSP) içeren hücreler: ' + ', '.join(f'{k} {v}' for k, v in nb.items()) +
-                              '. Word’e yapıştırınca satır sonu davranışı değişir.'))
+                              '. Word’e yapıştırınca satır sonu davranışı değişir.', rows=nbcells,
+                              detail=INVISIBLE_HELP['\xa0'] + ' Excel’de topluca: Ctrl+H, “Aranan” kutusunda Alt tuşunu basılı '
+                              'tutup sayı tuşlarıyla 0160 yazın, “Yeni değer” kutusuna bir boşluk koyup Tümünü Değiştir.'))
         # kısa dipnotta yazar bağlacı
         ve = self.maj['kisa_author_counts']
         if ve.get('ve') and ve.get(','):
             minority = 've' if self.maj['kisa_authors'] == ',' else ','
-            lst = []
+            lst, vecells = [], []
             for r in rows:
                 stem = split_locator(r.kisa)[0].text if r.kisa.text else ''
                 if minority == 've' and _two_authors_ve(stem):
-                    lst.append(f'{r.num}: {_esc(stem[:80])}')
+                    lst.append(f'{r.row}. satır, {r.num}. dipnot: {_esc(stem[:80])}')
+                    vecells.append((r.row, 'C'))
             ex.append(Finding('uyari', 'Biçim tutarlılığı', 'excel', None,
                               f'Kısa dipnotta iki yazar {ve.get(",", 0)} yerde virgülle (Doğan, Yardımcı), {ve.get("ve", 0)} yerde “ve” ile bağlanmış',
-                              detail='<br>'.join(lst[:60])))
+                              detail='<br>'.join(lst[:60]), rows=vecells))
         vd = self.maj['vd_counts']
         if vd.get(',') and vd.get(' '):
+            minority = ' ' if self.maj['vd'] == ',' else ','
+            pat = r'[^,\s]\s+vd\.' if minority == ' ' else r',\s+vd\.'
+            vdcells = [(r.row, LBL_COL[lbl]) for r in rows
+                       for lbl, rt in (('tam', r.tam), ('kısa', r.kisa)) if re.search(pat, rt.text)]
             ex.append(Finding('uyari', 'Biçim tutarlılığı', 'excel', None,
-                              f'“vd.” kullanımı tutarsız: {vd.get(",", 0)} yerde “, vd.”, {vd.get(" ", 0)} yerde virgülsüz “ vd.”'))
+                              f'“vd.” kullanımı tutarsız: {vd.get(",", 0)} yerde “, vd.”, {vd.get(" ", 0)} yerde virgülsüz “ vd.”',
+                              rows=vdcells))
         no = self.maj['kanun_no_counts']
         if no.get('.') and no.get(':'):
+            minority = ':' if self.maj['kanun_no'] == '.' else '.'
+            nocells = [(r.row, LBL_COL[lbl]) for r in rows
+                       for lbl, rt in (('tam', r.tam), ('kısa', r.kisa), ('kaynakça', r.kay)) if f'Kanun No{minority}' in rt.text]
             ex.append(Finding('uyari', 'Biçim tutarlılığı', 'excel', None,
-                              f'“Kanun No.” {no.get(".", 0)} yerde, “Kanun No:” {no.get(":", 0)} yerde'))
+                              f'“Kanun No.” {no.get(".", 0)} yerde, “Kanun No:” {no.get(":", 0)} yerde', rows=nocells))
         # köprü / dosya
         nolink = [r for r in rows if r.kay.text and not r.link]
         if nolink:
             ex.append(Finding('uyari', 'Dosya bağlantısı', 'excel', None,
                               f'{len(nolink)} kaynak satırında dosya köprüsü yok',
-                              detail='<br>'.join(f'{r.num}: {_esc(r.kay.text[:90])}' for r in nolink[:40])))
+                              detail='<br>'.join(f'{r.row}. satır, {r.num}. dipnot: {_esc(r.kay.text[:90])}' for r in nolink[:40]),
+                              rows=[(r.row, 'E') for r in nolink]))
         self.excel_findings = ex
         # Excel ↔ Word eşzamanlılık
         sync = []
@@ -1065,21 +1142,28 @@ class Auditor:
         self.audit_footnotes()
         self.audit_body()
         self.audit_crossrefs()
+        # tezin KAYNAKÇA bölümü girdi girdi (1.4.0'da yazılı ama çağrılmıyordu)
+        self.audit_bib()
         self.audit_excel()
         # Word'deki kaynakça eski: kaynakça kütükten yeniden üretilir
         self.bibliography = build_bibliography(self)
         self.word_only = word_only_entries(self, self.bibliography)
+        self.word_only_findings = {
+            id(b): Finding('uyari', 'Kütükte yok', 'kaynakca', None, 'Eski Word kaynakçasında var, Excel kütüğünde yok',
+                           detail='Tezde hâlâ atıf alıyorsa Excel’e eklenmeli; yoksa yeni kaynakçaya girmeyecek.')
+            for b in self.word_only}
         return self
 
-    def fixed_footnote(self, num):
+    # skip: uygulanmayacak FixOp id()'leri (kaldırılan bulguların düzeltmeleri; bkz. skipped_ops)
+    def fixed_footnote(self, num, skip=()):
         f = self.doc.footnotes[num - 1]
-        return apply_ops(f.rt, self.fn_ops.get(num, []))
+        return apply_ops(f.rt, [o for o in self.fn_ops.get(num, []) if id(o) not in skip])
 
-    def fixed_bib(self, i):
-        return apply_ops(self.doc.bib[i].rt, self.bib_ops.get(i, []))
+    def fixed_bib(self, i, skip=()):
+        return apply_ops(self.doc.bib[i].rt, [o for o in self.bib_ops.get(i, []) if id(o) not in skip])
 
-    def fixed_body(self, i):
-        return apply_ops(self.doc.body[i].rt, self.body_ops.get(i, []))
+    def fixed_body(self, i, skip=()):
+        return apply_ops(self.doc.body[i].rt, [o for o in self.body_ops.get(i, []) if id(o) not in skip])
 
 
 def _two_authors_ve(stem):

@@ -149,18 +149,42 @@ geldiğiyle birlikte dökümü vardır. <b>Word’de göster</b> ilgili paragraf
 özelliğini kullanmaktır (o zaman numaralar kendiliğinden güncellenir).</li></ul>''')
 
 S('kaynakca', '6a. Kaynakça ve Excel denetimleri', '''
-<h4>Kaynakça grubu</h4>
-<p>Kaynakça, Word’deki mevcut kaynakçadan değil, Excel listesinin <b>kaynakça sütunundan yeniden üretilir</b>: Türkçe abece
+<p><b>Her bulgunun altında bir “Yer:” satırı vardır</b> ve hatanın nerede olduğunu açıkça söyler: “Tezde 12. dipnotun
+metni”, “Tezin KAYNAKÇA bölümü, 34. girdi: …”, “Bilgiler Listesi (Excel), 57. satır, KISA DİPNOT (C) sütunu”,
+“Excel’den üretilen YENİ kaynakça (tezdeki kaynakça değil)” gibi. Böylece hatanın tezde mi Excel’de mi olduğunu aramanız
+gerekmez.</p>
+<h4>Tezdeki kaynakça (Word) grubu</h4>
+<p>Tezinizin KAYNAKÇA bölümündeki her girdi ayrı bir kayıt olarak, kendi metniyle denetlenir: girdinin sonunda nokta,
+italikler (kitap/dergi adı), başlıkta büyük harf, düz tırnak, alfabetik sıra, mükerrer girdi ve Bilgiler Listesi’ndeki
+karşılığından farkı. Kayıtta “TEZDEKİ KAYNAKÇADA YAZILAN” ve “OLMASI GEREKEN” hâli görünür; <b>Word’de göster</b> girdiyi
+tezde, <b>Excel’de göster</b> karşılığını Bilgiler Listesi’nde (KAYNAKÇA sütunu) açar. Dipnotlarda atıf yapılıp kaynakçada
+bulunmayan kaynaklar <b>“EKSİK”</b> kaydıyla, kaynakçaya eklenecek metinle gösterilir; tezdeki kaynakçada olup Excel’de
+karşılığı olmayan girdiler de bu gruptadır.</p>
+<h4>Yeni kaynakça (Excel’den üretilen) grubu</h4>
+<p>Bu grup tezdeki kaynakçayı değil, Excel listesinin <b>kaynakça sütunundan yeniden üretilen</b> kaynakçayı anlatır: Türkçe abece
 sırasıyla, isimsiz gazete haberleri başta, aynı ilk yazarda tek yazarlı eserler önce. Üretilirken yalnızca kesin düzeltmeler
 otomatik uygulanır (görünmez karakter, düz tırnak, <i>Resmî Gazete</i> italiği, tamamen düz kalmış dergi/kitap adı, büyük
 harf) ve her biri <b>“Otomatik”</b> diye listelenir. Emin olunamayan durumlar <b>“Kontrol et”</b> olarak işaretlenir (ör. kitap
-bölümünde sayfa aralığının eksik olması). Word’deki eski kaynakçada olup Excel’de bulunmayan girdiler <b>“Kütükte yok”</b>
-olarak ayrıca gösterilir: tezde hâlâ kullanılıyorlarsa Excel’e eklenmelidir. Yeni kaynakça Dışa aktar › Word ile tezin kendi
-kaynakça biçemiyle alınır.</p>
-<h4>Excel grubu</h4>
+bölümünde sayfa aralığının eksik olması). Yeni kaynakça Dışa aktar › Word ile tezin kendi kaynakça biçemiyle alınır.</p>
+<h4>Bilgiler Listesi (Excel) grubu</h4>
 <p>Excel listesinin <b>tamamı</b> için (kısaltılmış bir tez taransa bile) bulgular: hücrede düz kalmış başlıklar, büyük harf,
 aynı kaynağın kısa dipnotunun farklı yazılışları, düz tırnaklar, “ve”/“vd.” kullanımı, aynı kaynağın farklı dosya adlarıyla
-bağlanması, Excel’de kaynağın ilk kullanımında tam dipnotun boş olması.</p>
+bağlanması, Excel’de kaynağın ilk kullanımında tam dipnotun boş olması. Listede her kaydın başında satırı yazar
+(“[57. satır]” ya da “[12 satır]”). Bir bulgu birden çok hücreyi ilgilendiriyorsa ◀ ▶ (Alt+← / Alt+→) her basışta Excel’de
+sıradaki hücreyi seçer; ayrıntı panelindeki hücre adlarına (C57 gibi) tıklayınca da o hücre açılır.</p>
+<h4>KAYNAK GÖSTER köprüleri</h4>
+<p>Bilgiler Listesi’ndeki <b>her satırın</b> köprüsü (E/F sütunu; Ekle › Bağlantı ile kurulmuş ya da
+<code>=HYPERLINK("yol"; "KAYNAK GÖSTER")</code> formülü) Excel’de tıklanmış gibi denenir; kaynak klasörü seçilmemiş olsa da.
+Göreli yollar Excel dosyasının klasörüne göre çözülür; <code>file:///</code> adresleri ve %20 gibi kodlamalar desteklenir.
+Bulgular Bilgiler Listesi grubunda “Kırık köprü” kategorisindedir: <b>açılmayan köprü</b> (Hata; klasörde benzer adlı dosya
+varsa adı yazılır), <b>açılıyor ama DOSYA ADI sütunundakinden başka bir dosyaya giden köprü</b> (Uyarı), yolu başka hücreden
+hesaplanan ve bu yüzden denetlenemeyen formül köprüleri (Uyarı). Web adreslerine giden köprüler program internete bağlanmadığı
+için denetlenmez (Bilgi). Her bulgu sorunlu hücrelerin listesini taşır: ◀ ▶ ile Excel’de hücreden hücreye gidilir.</p>
+<p><b>Köprüyü denetle</b> (Ctrl+Shift+L): seçili kaydın köprüsünü <b>yeniden taramadan, o anda</b> dener ve sonucu satır satır
+gösterir (açılıyor / açılmıyor / başka dosyaya gidiyor). Dipnot kaydında o dipnotun satırı, kaynakça ve dosya kayıtlarında
+kaynağın bütün satırları, Excel bulgusunda ◀ ▶ ile gelinen hücre denetlenir. Liste Excel’de açıksa köprü oradan okunur;
+düzelttiğiniz ama henüz kaydetmediğiniz köprü de denenir. Açılan dosya “Dosyayı aç” ya da “Kaynak panelinde göster” ile
+hemen görülebilir.</p>
 <h4>Dosyalar grubu</h4>
 <p><b>Kırık köprü:</b> kaynağın dosyası klasörde yok (Hata), köprü açılmıyor ama dosya adından bulundu ya da en benzer dosya
 kullanıldı (Uyarı). <b>Atıfsız dosya</b> (Bilgi): klasörde olup hiçbir kaynağa bağlı olmayan dosyalar.</p>''')
@@ -172,7 +196,25 @@ S('calisma', '7. Bir bulguyla çalışmak', '''
 dipnot (ya da kaynakça/gövde) yazı tipi ve puntosuyla yapışır.</li>
 <li><b>Word’de göster</b> (Ctrl+Shift+W): açık Word belgesinde dipnot numarasının metindeki yerini seçer ve durum çubuğunda kaçıncı
 sayfada olduğunu yazar. <b>Dipnot metnine git</b> sayfa altındaki dipnot metnini seçer. Word kapalıysa belgeyi açar.
-Gövde bulgularında ilgili paragrafı bulur. Tarama sonrası belge değiştiyse doğru dipnotu metninden tanır.</li>
+Gövde bulgularında ilgili paragrafı bulur. Tarama sonrası belge değiştiyse doğru dipnotu metninden tanır. Word pencereniz
+öne gelir.</li>
+<li><b>Kaynakçada göster</b> (Ctrl+Shift+K): Word’de tezin KAYNAKÇA bölümündeki ilgili girdiyi doğrudan seçer; belgenin
+sonuna kaydırmanız gerekmez. Tezdeki kaynakça kaydında o girdiye; dipnot kaydında atıf yapılan kaynağın kaynakça girdisine
+(birden çok kaynak varsa hangisi olduğu sorulur); “EKSİK” kaydında eksik girdinin alfabetik olarak ekleneceği yere gider.
+Arama belgenin sonundan başlar; aynı metin gövdede geçse bile kaynakçadaki girdi bulunur.</li>
+<li><b>Excel’de göster</b> (Ctrl+Shift+E): Bilgiler Listesi’nde kaydın satırına gider ve ilgili hücreyi seçer (dipnot için
+tam/kısa dipnot hücresi, kaynakça girdisi için kaynakça hücresi, Excel bulgusu için bulgunun sütunu). Excel kapalıysa dosyayı
+açar; pencere öne gelir.</li>
+<li><b>✗ Bulguyu kaldır</b> (Ctrl+Del): program hata olmayan bir şeyi hata saydıysa bulguyu kaldırın. Kayıtta birden çok bulgu
+varsa hangisinin kaldırılacağı sorulur; ayrıntı panelinde her bulgunun yanındaki <b>[kaldır]</b> bağlantısı da aynı işi
+görür. Kaldırılan bulgu listeden, HTML rapordan ve Excel dışa aktarımından çıkar; “olması gereken” metne yaptığı düzeltme de
+uygulanmaz. Ayrıntı panelinin altında “Kaldırılan bulgular” başlığında <b>[geri al]</b> bağlantısıyla geri getirilir; sol
+listedeki <b>Kaldırılanlar</b> kutusu bu kayıtları da gösterir. Kaldırma, incelendi işaretleri gibi çalışma durumu dosyasında
+saklanır ve dipnot metni değişmedikçe sonraki taramalarda da geçerlidir.</li>
+<li><b>İlgili dipnotlar arasında gezinti</b>: bir bulgu birden çok dipnotu ilgilendiriyorsa (ör. birleştirme, aynı kaynağın
+farklı yazılmış kısa dipnotları) düğme satırında <b>◀ İlgili dipnot 2 / 4 ▶</b> belirir; Alt+← / Alt+→ ile de gezilir.
+Bulgunun altındaki dipnot numaralarına tıklayarak doğrudan birine de gidebilirsiniz. Yanındaki listeden gezinirken dipnotun
+<b>Word’de de</b>, <b>Excel’de de</b> ya da <b>ikisinde de</b> gösterilmesini seçebilirsiniz (seçim hatırlanır).</li>
 <li><b>✓ İncelendi</b> (Ctrl+D): kayıt işaretlenir, listeden gizlenir ve sıradakine geçilir. Yeniden basınca işaret kalkar.
 İşaretler dipnot numarasına değil <b>metnine</b> bağlıdır: araya dipnot girse de yerinde kalır; dipnotu düzelttiğinizde metin
 değiştiği için yeniden incelemeye düşer (hata giderildiyse zaten listeden kalkar).</li>
@@ -242,6 +284,11 @@ S('kisayol', '14. Kısayollar', '''
 <tr><th>Ctrl+D</th><td>İncelendi olarak işaretle ve sıradakine geç / geri al</td></tr>
 <tr><th>Ctrl+Shift+C</th><td>Doğrusunu kopyala</td></tr>
 <tr><th>Ctrl+Shift+W</th><td>Word’de göster</td></tr>
+<tr><th>Ctrl+Shift+K</th><td>Kaynakçada göster (Word’de tezin KAYNAKÇA bölümündeki girdi)</td></tr>
+<tr><th>Ctrl+Shift+E</th><td>Excel’de göster</td></tr>
+<tr><th>Ctrl+Shift+L</th><td>Köprüyü denetle (KAYNAK GÖSTER köprüsünü şimdi dener)</td></tr>
+<tr><th>Ctrl+Del</th><td>Bulguyu kaldır (hata değil)</td></tr>
+<tr><th>Alt+← / Alt+→</th><td>Bulgunun ilgilendirdiği önceki / sonraki dipnot</td></tr>
 <tr><th>Ctrl+T</th><td>Sıradaki tema</td></tr>
 <tr><th>↑ / ↓</th><td>Listede gezin</td></tr></table>''')
 

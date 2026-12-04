@@ -1,6 +1,7 @@
 """Tez Denetçi — ana pencere."""
 import json
 import os
+import re
 import traceback
 from PySide6.QtCore import Qt, QObject, QThread, Signal, QTimer, QFileSystemWatcher, QMimeData, QUrl, QSize
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QIcon, QPixmap, QColor, QPainter, QDesktopServices
@@ -16,10 +17,14 @@ from . import wordlink
 from .state import WorkState, item_key, finding_key, legacy_finding_key, state_path_for
 from ..engine import run_audit, finding_keys
 from .model import build_items, detail
+from ..common import search_fold
+from ..rules import LEVELS, skipped_ops
+from ..places import place
 from .viewer import SourceViewer
 
 LEVEL_COLORS = {'hata': '#b42318', 'uyari': '#c27c0e', 'oneri': '#2f5f8a', 'bilgi': '#8a8f96', 'ok': '#2e6b3f'}
-GROUP_ORDER = ['Dipnotlar', 'Gövde', 'Kaynakça', 'Excel', 'Dosyalar', 'Genel']
+from .model import GROUP_ORDER, G_FN, G_BODY, G_WBIB, G_FILES
+FOLLOW_MODES = ['Yalnız burada', 'Word’de de göster', 'Excel’de de göster', 'Word’de ve Excel’de göster']
 
 
 def dot_icon(color):
@@ -82,7 +87,10 @@ class MainWindow(QMainWindow):
         self.current_fixed = None
         self.current_style = 'dipnot'
         self._thread = None
-        self.icons = {k: dot_icon(v) for k, v in LEVEL_COLORS.items()}
+        self._pending_scan = False
+        self.hidden_findings = []      # kaldırılan bulgular (rapor/Excel dışa aktarımında gizlenir)
+        self._skip_ops = set()         # bunların düzeltmeleri
+        self.icons ={k: dot_icon(v) for k, v in LEVEL_COLORS.items()}
         self.icons['done'] = check_icon()
         self.wstate = WorkState()
         self.state_path = None
@@ -111,6 +119,31 @@ class MainWindow(QMainWindow):
         self.act_word_text.setToolTip('Word’de bu dipnotun sayfa altındaki metnine git')
         self.act_word.setEnabled(False)
         self.act_word_text.setEnabled(False)
+        self.act_excel = QAction(st.standardIcon(QStyle.SP_FileDialogContentsView), 'Excel’de göster', self, triggered=self.goto_excel)
+        self.act_excel.setShortcut(QKeySequence('Ctrl+Shift+E'))
+        self.act_excel.setToolTip('Bilgiler listesinde bu kaydın satırına / hücresine git (Ctrl+Shift+E)')
+        self.act_excel.setEnabled(False)
+        self.act_bib = QAction(st.standardIcon(QStyle.SP_FileDialogListView), 'Kaynakçada göster', self, triggered=self.goto_bib)
+        self.act_bib.setShortcut(QKeySequence('Ctrl+Shift+K'))
+        self.act_bib.setToolTip('Word’de tezin KAYNAKÇA bölümündeki ilgili girdiye doğrudan git (Ctrl+Shift+K).\n'
+                                'Dipnotta: atıf yapılan kaynağın kaynakça girdisi. Eksik girdide: eklenmesi gereken yer.')
+        self.act_bib.setEnabled(False)
+        self.act_link = QAction('Köprüyü denetle', self, triggered=self.check_links)
+        self.act_link.setShortcut(QKeySequence('Ctrl+Shift+L'))
+        self.act_link.setToolTip('Bu kaydın Bilgiler Listesi’ndeki KAYNAK GÖSTER köprüsünü şimdi dener (Ctrl+Shift+L).\n'
+                                 'Excel’de açıksa kaydetmediğiniz düzeltme de görülür; yeniden taramaya gerek yoktur.')
+        self.act_link.setEnabled(False)
+        self.act_dismiss = QAction('Bulguyu kaldır', self, triggered=self.dismiss_current)
+        self.act_dismiss.setShortcut(QKeySequence('Ctrl+Del'))
+        self.act_dismiss.setToolTip('Bu bulgunun hata olmadığını bildirir: listeden ve rapordan kalkar, düzeltmesi uygulanmaz.\n'
+                                    'Ayrıntı panelindeki “geri al” bağlantısıyla geri getirilir (Ctrl+Del).')
+        self.act_dismiss.setEnabled(False)
+        self.act_rel_prev = QAction('◀ Önceki ilgili dipnot', self, shortcut=QKeySequence('Alt+Left'),
+                                    triggered=lambda: self.goto_related(-1))
+        self.act_rel_next = QAction('Sonraki ilgili dipnot ▶', self, shortcut=QKeySequence('Alt+Right'),
+                                    triggered=lambda: self.goto_related(1))
+        for a in (self.act_rel_prev, self.act_rel_next):
+            a.setEnabled(False)
         self.act_audit_layout = QAction('Bulgular', self, checkable=True, triggered=lambda: self.set_layout('denetim'))
         self.act_audit_layout.setShortcut(QKeySequence('F8'))
         self.act_audit_layout.setToolTip('Bulgular görünümü (F8): yalnızca hata, uyarı ya da öneri içeren kayıtlar; düzeltme çalışması için.')
@@ -137,6 +170,8 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addAction(self.act_copy)
         tb.addAction(self.act_word)
+        tb.addAction(self.act_bib)
+        tb.addAction(self.act_excel)
         tb.addAction(self.act_export)
         tb.addSeparator()
         tb.addAction(self.act_audit_layout)
@@ -180,6 +215,10 @@ class MainWindow(QMainWindow):
         self.show_done.setToolTip('İncelendi olarak işaretlediğiniz kayıtları da listele')
         self.show_done.stateChanged.connect(self.refresh_tree)
         row2.addWidget(self.show_done)
+        self.show_dismissed = QCheckBox('Kaldırılanlar')
+        self.show_dismissed.setToolTip('“Bulguyu kaldır” ile kaldırdığınız bulguları da listele (geri almak için)')
+        self.show_dismissed.stateChanged.connect(self.refresh_tree)
+        row2.addWidget(self.show_dismissed)
         ll.addLayout(row2)
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
@@ -198,6 +237,8 @@ class MainWindow(QMainWindow):
         cl.setContentsMargins(4, 4, 4, 4)
         self.detail = QTextBrowser()
         self.detail.setOpenExternalLinks(False)
+        self.detail.setOpenLinks(False)          # kaldır / geri al / dipnot bağlantıları uygulama içinde işlenir
+        self.detail.anchorClicked.connect(self._anchor)
         cl.addWidget(self.detail, 1)
         brow = QHBoxLayout()
         self.copy_btn = QPushButton('Doğrusunu kopyala  (Ctrl+Shift+C)')
@@ -212,16 +253,57 @@ class MainWindow(QMainWindow):
         self.word_text_btn.clicked.connect(lambda: self.goto_word('text'))
         self.word_text_btn.setEnabled(False)
         brow.addWidget(self.word_text_btn)
+        self.bib_btn = QPushButton('Kaynakçada göster  (Ctrl+Shift+K)')
+        self.bib_btn.setToolTip(self.act_bib.toolTip())
+        self.bib_btn.clicked.connect(self.goto_bib)
+        self.bib_btn.setEnabled(False)
+        brow.addWidget(self.bib_btn)
+        self.excel_btn = QPushButton('Excel’de göster  (Ctrl+Shift+E)')
+        self.excel_btn.setToolTip(self.act_excel.toolTip())
+        self.excel_btn.clicked.connect(self.goto_excel)
+        self.excel_btn.setEnabled(False)
+        brow.addWidget(self.excel_btn)
+        self.link_btn = QPushButton('Köprüyü denetle  (Ctrl+Shift+L)')
+        self.link_btn.setToolTip(self.act_link.toolTip())
+        self.link_btn.clicked.connect(self.check_links)
+        self.link_btn.setEnabled(False)
+        brow.addWidget(self.link_btn)
+        brow.addStretch(1)
+        cl.addLayout(brow)
+        brow2 = QHBoxLayout()
         self.review_btn = QPushButton('✓ İncelendi  (Ctrl+D)')
         self.review_btn.setCheckable(True)
         self.review_btn.setToolTip('Bu kaydı incelendi olarak işaretle ve sıradakine geç. Tekrar basınca işaret kalkar.')
         self.review_btn.clicked.connect(self.toggle_reviewed)
         self.review_btn.setEnabled(False)
-        brow.addWidget(self.review_btn)
+        brow2.addWidget(self.review_btn)
+        self.dismiss_btn = QPushButton('✗ Bulguyu kaldır  (Ctrl+Del)')
+        self.dismiss_btn.setToolTip(self.act_dismiss.toolTip())
+        self.dismiss_btn.clicked.connect(self.dismiss_current)
+        self.dismiss_btn.setEnabled(False)
+        brow2.addWidget(self.dismiss_btn)
+        self.rel_prev_btn = QPushButton('◀')
+        self.rel_prev_btn.setToolTip('Bu bulgunun ilgilendirdiği önceki dipnot (Alt+←)')
+        self.rel_prev_btn.clicked.connect(lambda: self.goto_related(-1))
+        self.rel_lbl = QLabel('')
+        self.rel_next_btn = QPushButton('▶')
+        self.rel_next_btn.setToolTip('Bu bulgunun ilgilendirdiği sonraki dipnot (Alt+→)')
+        self.rel_next_btn.clicked.connect(lambda: self.goto_related(1))
+        self.follow = QComboBox()
+        self.follow.addItems(FOLLOW_MODES)
+        try:
+            self.follow.setCurrentIndex(min(3, max(0, int(self.settings.value('follow', 1)))))
+        except (TypeError, ValueError):
+            self.follow.setCurrentIndex(1)
+        self.follow.setToolTip('◀ ▶ ile ilgili dipnotlar arasında gezinirken o dipnotu Word’de ve/veya\n'
+                               'Bilgiler Listesi’nde (Excel) de göster. Excel satırları arasında gezinirken her zaman Excel’de gösterilir.')
+        self.follow.currentIndexChanged.connect(lambda i: self.settings.setValue('follow', i))
+        for w_ in (self.rel_prev_btn, self.rel_lbl, self.rel_next_btn, self.follow):
+            w_.setVisible(False)
+            brow2.addWidget(w_)
         self.copy_lbl = QLabel('')
-
-        brow.addWidget(self.copy_lbl, 1)
-        cl.addLayout(brow)
+        brow2.addWidget(self.copy_lbl, 1)
+        cl.addLayout(brow2)
         self.setCentralWidget(center)
 
         # ---------------- sağ: kaynak
@@ -316,8 +398,20 @@ class MainWindow(QMainWindow):
                                   triggered=lambda: self.toggle_reviewed(None))
         g.addAction(self.act_review)
         self.addAction(self.act_review)
+        g.addAction(self.act_dismiss)
+        self.addAction(self.act_dismiss)
+        g.addSeparator()
+        g.addAction(self.act_rel_prev)
+        g.addAction(self.act_rel_next)
+        self.addAction(self.act_rel_prev)
+        self.addAction(self.act_rel_next)
+        g.addSeparator()
         g.addAction(self.act_word)
         g.addAction(self.act_word_text)
+        g.addAction(self.act_bib)
+        g.addAction(self.act_excel)
+        g.addAction(self.act_link)
+        self.addAction(self.act_link)
         h = self.menuBar().addMenu('&Yardım')
         act_manual = QAction('Kullanım Kılavuzu', self, shortcut=QKeySequence('F1'), triggered=self.show_manual)
         h.addAction(act_manual)
@@ -408,14 +502,18 @@ class MainWindow(QMainWindow):
             self.status.showMessage('Önce tez (.docx) ve bilgiler listesi (.xlsx) seçin.', 6000)
             return
         if self._thread is not None:
+            # süren tarama bitince seçili dosyalarla yeniden taranır
+            self._pending_scan = True
             return
+        self._pending_scan = False
         self.act_scan.setEnabled(False)
         self.status.showMessage('Taranıyor…')
         self._thread = QThread(self)
         self._worker = AuditWorker(self.docx, self.xlsx, self.folder or None)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
-        self._worker.progress.connect(lambda m: self.status.showMessage(m))
+        # lambda değil QObject yöntemi: ileti ana iş parçacığına kuyruklanır (lambda tarama iş parçacığında çalışır)
+        self._worker.progress.connect(self.status.showMessage)
         self._worker.finished.connect(self._scan_done)
         self._worker.failed.connect(self._scan_failed)
         self._thread.start()
@@ -426,14 +524,25 @@ class MainWindow(QMainWindow):
         self._thread = None
         self.act_scan.setEnabled(True)
 
+    def _rescan_if_pending(self):
+        if getattr(self, '_pending_scan', False):
+            QTimer.singleShot(0, self.scan)
+            return True
+        return False
+
     def _scan_failed(self, tb):
         self._end_thread()
+        if self._rescan_if_pending():
+            return
         self.status.showMessage('Tarama başarısız', 8000)
         QMessageBox.warning(self, 'Tarama başarısız',
                             'Dosya okunamadı. Tez Word’de açıksa ve yeni kaydedildiyse birkaç saniye sonra tekrar deneyin.\n\n' + tb[-1500:])
 
     def _scan_done(self, A):
         self._end_thread()
+        pending = self._rescan_if_pending()
+        if pending and (A.paths['docx'], A.paths['xlsx']) != (self.docx, self.xlsx):
+            return      # tarama sürerken başka dosya seçildi; eski dosyanın sonucu gösterilmez
         keys = finding_keys(A)
         diff_msg = ''
         if self.prev_keys is not None:
@@ -449,11 +558,11 @@ class MainWindow(QMainWindow):
         legacy = []
         for it in self.items:
             it.key = item_key(A, it)
-            it.fkeys = [finding_key(it.key, f) for f in it.findings] or [it.key]
-            legacy += [(legacy_finding_key(it.key, f), finding_key(it.key, f)) for f in it.findings]
+            legacy += [(legacy_finding_key(it.key, f), finding_key(it.key, f)) for f in it.all_findings]
         if self.wstate.migrate(legacy):
             self._state_timer.start(1500)
-        cats = sorted({c for it in self.items for c in it.cats})
+        self._apply_dismissals()
+        cats = sorted({f.cat for it in self.items for f in it.all_findings})
         cur = self.cat.currentText()
         self.cat.blockSignals(True)
         self.cat.clear()
@@ -482,20 +591,23 @@ class MainWindow(QMainWindow):
     def refresh_tree(self):
         if not self.items:
             return
-        term = self.search.text().strip().lower()
+        term = search_fold(self.search.text().strip())
         levels = {k for k, cb in self.lv.items() if cb.isChecked()}
         cat = self.cat.currentText() if self.cat.currentIndex() > 0 else None
         keep_key = getattr(self.current, 'key', None) if self.current else None
         show_done = self.show_done.isChecked()
+        show_dismissed = self.show_dismissed.isChecked()
         self.tree.blockSignals(True)
         self.tree.clear()
         groups = {}
         reselect = None
         for it in self.items:
             fs = [f for f in it.findings if f.level in levels and (cat is None or f.cat == cat)]
-            if not fs and not (it.kind == 'dipnot' and self.clean.isChecked() and not it.findings and cat is None):
+            gone = [f for f in it.dismissed if f.level in levels and (cat is None or f.cat == cat)] if show_dismissed else []
+            only_gone = not fs and bool(gone)
+            if not fs and not gone and not (it.kind == 'dipnot' and self.clean.isChecked() and not it.findings and cat is None):
                 continue
-            if term and term not in it.search and term not in it.title.lower():
+            if term and term not in it.search and term not in search_fold(it.title):
                 continue
             done = self.is_reviewed(it)
             if done and not show_done and getattr(it, 'key', None) != keep_key:
@@ -508,15 +620,16 @@ class MainWindow(QMainWindow):
                 g.setFont(0, f)
                 groups[it.group] = g
             lvl = min(fs, key=lambda f: ['hata', 'uyari', 'oneri', 'bilgi'].index(f.level)).level if fs else 'ok'
-            label = it.title
-            if it.kind == 'dipnot' and fs:
-                label += '  —  ' + ', '.join(sorted({f.cat for f in fs}))
-            ch = QTreeWidgetItem([('✓ ' if done else '') + label])
-            ch.setIcon(0, self.icons['done'] if done else self.icons[lvl])
-            if done:
+            label = it.label or it.title
+            if it.kind == 'dipnot' and (fs or gone):
+                label += '  —  ' + ', '.join(sorted({f.cat for f in fs or gone}))
+            ch = QTreeWidgetItem([('✗ ' if only_gone else '✓ ' if done else '') + label])
+            ch.setIcon(0, self.icons['done'] if done else self.icons['bilgi'] if only_gone else self.icons[lvl])
+            if done or only_gone:
                 ch.setForeground(0, self.palette().color(self.palette().ColorGroup.Disabled, self.palette().ColorRole.Text))
             ch.setData(0, Qt.UserRole, it)
-            ch.setToolTip(0, '\n'.join(f'{f.cat}: {f.msg}' for f in fs[:8]))
+            ch.setToolTip(0, '\n'.join(f'{f.cat}: {f.msg}\n    Yer: {place(self.A, f)}' for f in fs[:8]) +
+                          ''.join(f'\n(kaldırıldı) {f.cat}: {f.msg}' for f in gone[:4]))
             g.addChild(ch)
             if keep_key and getattr(it, 'key', None) == keep_key:
                 reselect = ch
@@ -525,7 +638,7 @@ class MainWindow(QMainWindow):
                 g = groups[name]
                 g.setText(0, f'{name}  ({g.childCount()})')
                 self.tree.addTopLevelItem(g)
-                g.setExpanded(name in ('Dipnotlar', 'Gövde', 'Dosyalar'))
+                g.setExpanded(name in (G_FN, G_BODY, G_WBIB, G_FILES))
         self.tree.blockSignals(False)
         if reselect:
             self.tree.setCurrentItem(reselect)
@@ -542,7 +655,7 @@ class MainWindow(QMainWindow):
         same = it is getattr(self, '_last_shown', None)
         sb = self.detail.verticalScrollBar().value() if same else 0
         self.current = it
-        html_, fixed, style = detail(self.A, it)
+        html_, fixed, style = detail(self.A, it, self._skip_ops)
         self.current_fixed = fixed
         self.current_style = style
         self.detail.setHtml(html_)
@@ -556,14 +669,439 @@ class MainWindow(QMainWindow):
         self.review_btn.setChecked(self.is_reviewed(it))
         self.copy_btn.setEnabled(fixed is not None)
         self.act_copy.setEnabled(fixed is not None)
-        word_ok = it.kind in ('dipnot', 'govde')
+        if not same:
+            self._row_pos = -1      # Excel hücreleri arasında gezinti baştan
+        word_ok = it.kind in ('dipnot', 'govde', 'wbib', 'eski')
         self.word_btn.setEnabled(word_ok)
         self.act_word.setEnabled(word_ok)
         self.word_text_btn.setEnabled(it.kind == 'dipnot')
         self.act_word_text.setEnabled(it.kind == 'dipnot')
+        link_ok = bool(self._link_rows(it))
+        self.link_btn.setEnabled(link_ok)
+        self.act_link.setEnabled(link_ok)
+        bib_ok = bool(self._bib_targets(it))
+        self.bib_btn.setEnabled(bib_ok)
+        self.act_bib.setEnabled(bib_ok)
+        excel_ok = self._excel_target(it) is not None
+        self.excel_btn.setEnabled(excel_ok)
+        self.act_excel.setEnabled(excel_ok)
+        self.dismiss_btn.setEnabled(bool(it.findings))
+        self.act_dismiss.setEnabled(bool(it.findings))
+        self._update_related(it)
         self.copy_lbl.setText('')
         if it.sources and not same:
             self.viewer.show_sources(it.sources, self.A.source_paths)
+
+    # ------------------------------------------------------------------ bulguyu kaldır
+    def _apply_dismissals(self):
+        """Kaldırılan bulguları kayıtların etkin listesinden ayırır; düzeltmelerinin atlanacağı kümeyi kurar."""
+        dis = self.wstate.dismissed
+        for it in self.items:
+            it.findings = [f for f in it.all_findings if finding_key(it.key, f) not in dis]
+            it.dismissed = [f for f in it.all_findings if finding_key(it.key, f) in dis]
+            it.fkeys = [finding_key(it.key, f) for f in it.findings] or [it.key]
+        self.hidden_findings = self._hidden()
+        self._skip_ops = skipped_ops(self.A.findings, self.hidden_findings) if self.A else set()
+
+    def _hidden(self):
+        """Raporda gizlenecek bulgular: bulgunun göründüğü her kayıtta kaldırılmış olanlar."""
+        seen, kept = {}, set()
+        for it in self.items:
+            for f in it.dismissed:
+                seen[id(f)] = f
+            kept.update(id(f) for f in it.findings)
+        return [f for k, f in seen.items() if k not in kept]
+
+    def _set_dismissed(self, findings, on):
+        """Bulguları kaldırır / geri getirir. Aynı bulgu birden çok dipnotta görünüyorsa (ör. birleştirme) hepsinde."""
+        ids = {id(f) for f in findings}
+        keys = [finding_key(it.key, f) for it in self.items for f in it.all_findings if id(f) in ids]
+        if not keys:
+            return
+        self.wstate.dismiss(keys, on)
+        self.save_state()
+        it = self.current
+        self._apply_dismissals()
+        nxt = self._next_tree_item() if on and it is not None and not it.findings else None
+        self.refresh_tree()
+        self.refresh_atlas()
+        self._update_progress()
+        if nxt is not None and self._select_key(nxt):
+            pass
+        elif it is not None:
+            self._show_item(it)
+        n = len(findings)
+        self.status.showMessage(
+            (f'{n} bulgu kaldırıldı (hata değil). Geri almak için ayrıntı panelindeki “geri al” bağlantısını kullanın; '
+             'liste için “Kaldırılanlar” kutusunu işaretleyin.') if on else f'{n} bulgu geri getirildi.', 8000)
+
+    def dismiss_current(self):
+        it = self.current
+        if it is None or not it.findings:
+            return
+        uniq = []
+        for f in sorted(it.findings, key=lambda f: LEVELS[f.level]):
+            if not any((g.cat, g.msg) == (f.cat, f.msg) for g in uniq):
+                uniq.append(f)
+        if len(uniq) == 1:
+            self._set_dismissed(it.findings, True)
+            return
+        # birden çok bulgu: hangisinin kaldırılacağı sorulur
+        m = QMenu(self)
+        for f in uniq:
+            txt = f'{f.cat}: {f.msg}'
+            a = m.addAction(txt if len(txt) <= 90 else txt[:90] + '…')
+            a.setData(f)
+        m.addSeparator()
+        a_all = m.addAction(f'Bu kayıttaki bütün bulgular ({len(it.findings)})')
+        chosen = m.exec(self.dismiss_btn.mapToGlobal(self.dismiss_btn.rect().topLeft()))
+        if chosen is None:
+            return
+        if chosen is a_all:
+            self._set_dismissed(it.findings, True)
+        else:
+            f0 = chosen.data()
+            self._set_dismissed([f for f in it.findings if (f.cat, f.msg) == (f0.cat, f0.msg)], True)
+
+    def _anchor(self, url):
+        """Ayrıntı panelindeki bağlantılar: dismiss:i, undo:i (bulgu sırası), fn:N (dipnota git)."""
+        s = url.toString()
+        kind, _, val = s.partition(':')
+        it = self.current
+        if kind in ('dismiss', 'undo') and it is not None and val.isdigit() and int(val) < len(it.all_findings):
+            f0 = it.all_findings[int(val)]
+            same = [f for f in it.all_findings if (f.cat, f.msg) == (f0.cat, f0.msg)]
+            self._set_dismissed(same, kind == 'dismiss')
+        elif kind == 'fn' and val.isdigit():
+            self.goto_footnote_item(int(val))
+            self._follow_external()
+        elif kind == 'row':
+            r, _, c = val.partition(':')
+            if r.isdigit() and it is not None:
+                cells = it.related_rows()
+                if (int(r), c) in cells:
+                    self._row_pos = cells.index((int(r), c))
+                    self._update_related(it)
+                self._excel_cell(int(r), c)
+
+    # ------------------------------------------------------------------ ilgili dipnotlar / Excel hücreleri arasında gezinti
+    def _update_related(self, it):
+        """◀ ▶ düğmeleri: dipnot kaydında bulgunun ilgilendirdiği dipnotlar, Excel kaydında ilgili hücreler."""
+        cells = it.related_rows() if it.kind == 'excel' else []
+        nums = [] if cells else it.related_footnotes()
+        show = len(cells) > 1 or len(nums) > 1
+        for w_ in (self.rel_prev_btn, self.rel_lbl, self.rel_next_btn):
+            w_.setVisible(show)
+        self.follow.setVisible(len(nums) > 1)
+        self.act_rel_prev.setEnabled(show)
+        self.act_rel_next.setEnabled(show)
+        if len(cells) > 1:
+            pos = getattr(self, '_row_pos', -1)
+            cur = f' ({cells[pos][1]}{cells[pos][0]})' if 0 <= pos < len(cells) else ''
+            self.rel_lbl.setText(f'Excel hücresi {pos + 1} / {len(cells)}{cur}' if pos >= 0 else f'{len(cells)} Excel hücresi')
+            self.rel_lbl.setToolTip('◀ ▶ her basışta Bilgiler Listesi’nde sıradaki hücreyi seçer (Alt+← / Alt+→)')
+            self.rel_prev_btn.setToolTip('Önceki Excel hücresi (Alt+←)')
+            self.rel_next_btn.setToolTip('Sonraki Excel hücresi (Alt+→)')
+        elif len(nums) > 1:
+            pos = nums.index(it.ref) + 1 if it.kind == 'dipnot' and it.ref in nums else 0
+            self.rel_lbl.setText(f'İlgili dipnot {pos} / {len(nums)}' if pos else f'{len(nums)} ilgili dipnot')
+            self.rel_lbl.setToolTip('Bu kaydın bulgularının ilgilendirdiği dipnotlar: ' + ', '.join(map(str, nums)))
+            self.rel_prev_btn.setToolTip('Bu bulgunun ilgilendirdiği önceki dipnot (Alt+←)')
+            self.rel_next_btn.setToolTip('Bu bulgunun ilgilendirdiği sonraki dipnot (Alt+→)')
+
+    def goto_related(self, step):
+        it = self.current
+        if it is None:
+            return
+        cells = it.related_rows() if it.kind == 'excel' else []
+        if len(cells) > 1:
+            pos = getattr(self, '_row_pos', -1)
+            pos = (pos + step) % len(cells) if pos >= 0 else (0 if step > 0 else len(cells) - 1)
+            self._row_pos = pos
+            self._update_related(it)
+            self._excel_cell(*cells[pos])
+            return
+        nums = it.related_footnotes()
+        if len(nums) < 2:
+            return
+        if it.kind == 'dipnot' and it.ref in nums:
+            target = nums[(nums.index(it.ref) + step) % len(nums)]
+        else:
+            target = nums[0] if step > 0 else nums[-1]
+        self.goto_footnote_item(target)
+        self._follow_external()
+
+    def _follow_external(self):
+        """Gezintide seçilen dipnotu, seçime göre Word'de ve/veya Excel'de de gösterir."""
+        mode = self.follow.currentIndex()
+        if mode in (1, 3):
+            self.goto_word('ref')
+        if mode in (2, 3):
+            self.goto_excel()
+
+    def goto_footnote_item(self, num):
+        it = next((x for x in self.items if x.kind == 'dipnot' and x.ref == num), None)
+        if it is None:
+            return
+        if not self._select_key(it.key):
+            # süzgeç yüzünden listede görünmüyorsa yine de gösterilir
+            self.tree.blockSignals(True)
+            self.tree.setCurrentItem(None)
+            self.tree.blockSignals(False)
+        if self.current is not it:
+            # satır zaten seçiliyse Qt seçim sinyali vermez; ayrıntı paneli elle güncellenir
+            self._show_item(it)
+
+    # ------------------------------------------------------------------ Word: kaynakça girdisi
+    def _bib_targets(self, it):
+        """Tezin KAYNAKÇA bölümünde gidilecek girdiler: [(girdi sırası, menü adı, durum notu)]."""
+        A = self.A
+        if A is None or it is None or not A.doc.bib:
+            return []
+        if it.kind == 'wbib':
+            return [(it.ref, '', '')]
+        if it.kind == 'eski':
+            i = next((k for k, b in enumerate(A.doc.bib) if b is it.ref), None)
+            return [(i, '', '')] if i is not None else []
+        if it.kind == 'kaynakca':
+            i = A.src_bib.get(it.ref.source.sid)
+            return [(i, '', '')] if i is not None else []
+        if it.kind == 'eksik':
+            fx = it.all_findings[0].fix
+            if fx is None:
+                return []
+            pos = A._bib_position(fx.text)
+            if pos:
+                return [(pos - 1, '', 'Eksik girdi seçili girdiden HEMEN SONRA eklenmeli (alfabetik yeri).')]
+            return [(0, '', 'Eksik girdi kaynakçanın EN BAŞINA, seçili girdiden önce eklenmeli.')]
+        if it.kind == 'dipnot':
+            out, seen = [], set()
+            for s, loc, form in it.sources:
+                i = A.src_bib.get(s.sid)
+                if i is not None and i not in seen:
+                    seen.add(i)
+                    out.append((i, (s.kisa.text or s.kay.text)[:70], ''))
+            return out
+        return []
+
+    def goto_bib(self):
+        it = self.current
+        targets = self._bib_targets(it)
+        if not targets:
+            return
+        i, _, note = targets[0]
+        if len(targets) > 1:
+            # dipnotta birden çok kaynak: hangisinin kaynakça girdisi?
+            m = QMenu(self)
+            for t in targets:
+                a = m.addAction(t[1] or f'{t[0] + 1}. girdi')
+                a.setData(t)
+            chosen = m.exec(self.bib_btn.mapToGlobal(self.bib_btn.rect().topLeft()))
+            if chosen is None:
+                return
+            i, _, note = chosen.data()
+        ok, msg = wordlink.available()
+        if not ok:
+            QMessageBox.information(self, 'Word bağlantısı', msg)
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            adj, phys, _ = wordlink.goto_text(self.docx, self.A.doc.bib[i].rt.text[:80], from_end=True, paragraph=True)
+            pg = f' — Word’de {adj}. sayfa' if adj else ''
+            self.status.showMessage(f'Kaynakçanın {i + 1}. girdisi Word’de seçildi{pg}. {note}', 12000)
+        except wordlink.WordLinkError as e:
+            QMessageBox.information(self, 'Word bağlantısı', str(e))
+        except Exception as e:
+            QMessageBox.warning(self, 'Word bağlantısı', f'Word’e ulaşılamadı: {e}')
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    # ------------------------------------------------------------------ köprüyü denetle
+    def _link_rows(self, it):
+        """Bu kaydın KAYNAK GÖSTER köprüsü denetlenecek Bilgiler Listesi satırları (ExRow)."""
+        A = self.A
+        if A is None or it is None or not self.xlsx:
+            return []
+        by_row = {r.row: r for r in A.rows}
+        if it.kind == 'dipnot':
+            r = next((r for r in A.rows if r.num == it.ref), None)
+            return [r] if r is not None else []
+        if it.kind == 'excel':
+            cells = it.related_rows()
+            pos = getattr(self, '_row_pos', -1)
+            if 0 <= pos < len(cells):
+                cells = [cells[pos]]          # ◀ ▶ ile bir hücreye gelindiyse yalnız o
+            nums = list(dict.fromkeys(r for r, c in cells if r in by_row))     # aynı satır bir kez
+            if not nums and isinstance(it.ref.ref, int) and it.ref.ref in by_row:
+                nums = [it.ref.ref]
+            return [by_row[n] for n in nums]
+        src = None
+        if it.kind == 'kaynakca':
+            src = it.ref.source
+        elif it.kind == 'wbib':
+            src = A.bib_match.get(it.ref)
+        elif it.kind == 'dosya':
+            src = next((s for s in A.sources if s.sid == it.ref.ref), None)
+        elif it.kind == 'eksik':
+            fx = it.all_findings[0].fix
+            src = next((s for s in A.sources if fx is not None and s.kay.text == fx.text), None)
+        return list(src.rows) if src is not None else []
+
+    def check_links(self):
+        """Seçili kaydın köprülerini güncel hâliyle (Excel'de açıksa oradan, değilse kaydedilmiş dosyadan) dener."""
+        import html as _html
+        from ..files_audit import check_link, FileIndex
+        from ..registry import read_links
+        it = self.current
+        rows = self._link_rows(it)
+        if not rows:
+            return
+        sheet = rows[0].sheet
+        nums = [r.row for r in rows]
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            live = wordlink.read_links_live(self.xlsx, sheet, nums)
+            src_txt = 'açık Excel’den (kaydedilmemiş değişiklikler dahil)'
+            if live is None:
+                live = read_links(self.xlsx, sheet, nums)
+                src_txt = 'kaydedilmiş Excel dosyasından'
+            idx = getattr(self.A, 'file_index', None) or FileIndex(self.folder or None)
+            base = os.path.dirname(os.path.abspath(self.xlsx))
+            res = []
+            for r in rows:
+                link, col = live.get(r.row, (None, ''))
+                col = col or r.link_col or 'E'
+                st, path, hint = check_link(link, r.dosya, base, idx)
+                res.append((r, col, link, st, path, hint))
+        except Exception as e:
+            QMessageBox.warning(self, 'Köprü denetimi', f'Bilgiler Listesi okunamadı: {e}')
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        E_ = _html.escape
+        icon = {'ok': '✓', 'farkli': '⚠', 'kirik': '✗', 'yok': '–', 'web': '·', 'formul': '?', 'ic': '·'}
+        lines = []
+        for r, col, link, st, path, hint in res[:80]:
+            head = f'<b>{col}{r.row}</b> ({r.row}. satır{", " + str(r.num) + ". dipnot" if r.num is not None else ""}): '
+            if st == 'ok':
+                body = f'açılıyor → {E_(os.path.basename(path))}'
+            elif st == 'farkli':
+                body = (f'açılıyor ama <b>başka dosyaya</b> gidiyor: {E_(os.path.basename(path))} '
+                        f'(DOSYA ADI sütununda “{E_(r.dosya)}”)')
+            elif st == 'kirik':
+                body = f'<b>AÇILMIYOR</b>: “{E_(link)}” bulunamadı{E_(hint)}'
+            elif st == 'yok':
+                body = 'bu satırda köprü yok'
+            elif st == 'web':
+                body = f'web adresi, denetlenmedi: {E_(link)}'
+            elif st == 'formul':
+                body = '=HYPERLINK formülü başka hücreden hesaplanıyor, denetlenemedi'
+            else:
+                body = f'çalışma kitabı içi bağlantı: {E_(link)}'
+            lines.append(f'{icon.get(st, "")} {head}{body}')
+        from collections import Counter
+        cnt = Counter(x[3] for x in res)
+        summ = (f'{len(res)} satır denetlendi: {cnt.get("ok", 0)} açılıyor'
+                + (f', <b>{cnt["kirik"]} açılmıyor</b>' if cnt.get('kirik') else '')
+                + (f', {cnt["farkli"]} başka dosyaya gidiyor' if cnt.get('farkli') else '')
+                + (f', {cnt["yok"]} satırda köprü yok' if cnt.get('yok') else '') + '.')
+        more = f'<br>… ve {len(res) - 80} satır daha' if len(res) > 80 else ''
+        box = QMessageBox(self)
+        box.setWindowTitle('Köprü denetimi')
+        box.setIcon(QMessageBox.Warning if cnt.get('kirik') or cnt.get('farkli') else QMessageBox.Information)
+        box.setTextFormat(Qt.RichText)
+        box.setText(f'{summ}<br><span style="color:gray">Köprüler {src_txt} okundu.</span><br><br>'
+                    + '<br>'.join(lines) + more)
+        first = next((x for x in res if x[4]), None)
+        b_open = box.addButton('Dosyayı aç', QMessageBox.ActionRole) if first else None
+        b_view = box.addButton('Kaynak panelinde göster', QMessageBox.ActionRole) if first else None
+        box.addButton(QMessageBox.Close)
+        box.exec()
+        if first and box.clickedButton() is b_open:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(first[4]))
+        elif first and box.clickedButton() is b_view:
+            self.viewer.open_path(first[4])
+        self.status.showMessage('Köprü denetimi: ' + re.sub(r'<[^>]+>', '', summ), 10000)
+
+    # ------------------------------------------------------------------ Excel
+    def _excel_target(self, it):
+        """(satır, sütun harfi, sayfa) ya da None. Sütunlar: A no, B tam, C kısa, D kaynakça, E köprü, F dosya adı."""
+        A = self.A
+        if A is None or not self.xlsx:
+            return None
+        if it.kind == 'dipnot':
+            r = next((r for r in A.rows if r.num == it.ref), None)
+            if r is None:
+                return None
+            return r.row, ('B' if r.tam.text.strip() or not r.kisa.text.strip() else 'C'), r.sheet
+        sheet = A.rows[0].sheet if A.rows else ''
+        if it.kind in ('kaynakca', 'wbib', 'eksik'):
+            # yeni kaynakça girdisi / tezdeki girdinin Excel karşılığı / kaynakçada eksik kaynak → KAYNAKÇA (D) hücresi
+            if it.kind == 'kaynakca':
+                src = it.ref.source
+            elif it.kind == 'wbib':
+                src = A.bib_match.get(it.ref)
+            else:
+                fx = it.all_findings[0].fix
+                src = next((s for s in A.sources if fx is not None and s.kay.text == fx.text), None)
+            rows = src.rows if src is not None else []
+            r = next((r for r in rows if r.kay.text.strip()), rows[0] if rows else None)
+            return (r.row, 'D', r.sheet) if r else None
+        if it.kind == 'dosya':
+            src = next((s for s in A.sources if s.sid == it.ref.ref), None)
+            if src is None or not src.rows:
+                return None
+            r = src.rows[0]
+            return r.row, ('F' if r.dosya else 'E'), r.sheet
+        if it.kind == 'excel':
+            f = it.ref
+            cells = it.related_rows()
+            if cells:
+                # bulgunun kendi hücre listesi; ◀ ▶ ile gezinildiyse o anki hücre
+                pos = getattr(self, '_row_pos', -1)
+                r, col = cells[pos] if 0 <= pos < len(cells) else cells[0]
+                return r, col, sheet
+            if not isinstance(f.ref, int):
+                return None
+            r = next((r for r in A.rows if r.row == f.ref), None)
+            col, field_ = 'B', 'tam'
+            if '(kısa)' in f.msg:
+                col, field_ = 'C', 'kisa'
+            elif '(kaynakça)' in f.msg:
+                col, field_ = 'D', 'kay'
+            elif f.cat == 'Dosya bağlantısı':
+                col, field_ = 'F', None
+            # kaynak bulguları kaynağın ilk satırına bağlıdır; o hücre boşsa aynı kaynağın ilgili sütunu dolu satırına gidilir
+            if r is not None and field_ and not getattr(r, field_).text.strip() and r.source is not None:
+                r = next((x for x in r.source.rows if getattr(x, field_).text.strip()), r)
+            return (r.row if r else f.ref), col, (r.sheet if r else '')
+        return None
+
+    def goto_excel(self):
+        it = self.current
+        tgt = self._excel_target(it) if it is not None else None
+        if tgt is None:
+            return
+        row, col, sheet = tgt
+        self._excel_cell(row, col, sheet)
+
+    def _excel_cell(self, row, col, sheet=None):
+        if sheet is None:
+            sheet = self.A.rows[0].sheet if self.A is not None and self.A.rows else ''
+        ok, msg = wordlink.available()
+        if not ok:
+            QMessageBox.information(self, 'Excel bağlantısı', msg)
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            addr = wordlink.goto_cell(self.xlsx, sheet, row, col)
+            self.status.showMessage(f'Excel’de {sheet + " › " if sheet else ""}{addr} hücresi seçildi.', 10000)
+        except wordlink.WordLinkError as e:
+            QMessageBox.information(self, 'Excel bağlantısı', str(e))
+        except Exception as e:
+            QMessageBox.warning(self, 'Excel bağlantısı', f'Excel’e ulaşılamadı: {e}')
+        finally:
+            QApplication.restoreOverrideCursor()
 
     # ------------------------------------------------------------------ temalar
     def theme_colors(self, name):
@@ -639,10 +1177,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ düzenler
     def set_layout(self, mode):
         if mode == 'savunma':
+            # panel genişlikleri kullanıcının ayarladığı gibi kalır (eskiden sol panel pencerenin %42'sine büyütülüyordu)
             self.dock_atlas.show()
             self.dock_atlas.raise_()
             self.dock_source.show()
-            self.resizeDocks([self.dock_atlas, self.dock_source], [int(self.width() * .42), int(self.width() * .36)], Qt.Horizontal)
             self.act_def_layout.setChecked(True)
             self.atlas_search.setFocus()
         else:
@@ -654,7 +1192,7 @@ class MainWindow(QMainWindow):
     def refresh_atlas(self):
         if self.A is None:
             return
-        term = self.atlas_search.text().strip().lower()
+        term = search_fold(self.atlas_search.text().strip())
         by_num = {it.ref: it for it in self.items if it.kind == 'dipnot'}
         cur = self.atlas.currentItem().data(0, Qt.UserRole) if self.atlas.currentItem() else None
         self.atlas.blockSignals(True)
@@ -671,7 +1209,7 @@ class MainWindow(QMainWindow):
                 if term.isdigit():
                     if not str(fn.num).startswith(term):
                         continue
-                elif term not in fn.rt.text.lower() and term not in src_txt.lower() and term not in fn.heading.lower():
+                elif term not in search_fold(fn.rt.text) and term not in search_fold(src_txt) and term not in search_fold(fn.heading):
                     continue
             row = QTreeWidgetItem([str(fn.num), fn.rt.text.strip(), src_txt, pages, fn.heading])
             row.setData(0, Qt.UserRole, fn.num)
@@ -719,7 +1257,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ Word
     def goto_word(self, target='ref'):
         it = self.current
-        if it is None or self.A is None or it.kind not in ('dipnot', 'govde'):
+        if it is None or self.A is None or it.kind not in ('dipnot', 'govde', 'wbib', 'eski'):
             return
         ok, msg = wordlink.available()
         if not ok:
@@ -731,6 +1269,11 @@ class MainWindow(QMainWindow):
                 fn = self.A.doc.footnotes[it.ref - 1]
                 adj, phys, note = wordlink.goto_footnote(self.docx, fn.num, fn.rt.text, target)
                 what = f'{fn.num}. dipnot' + (' metni' if target == 'text' else '')
+            elif it.kind in ('wbib', 'eski'):
+                # tezin KAYNAKÇA bölümündeki girdi: metninin başıyla bulunur
+                b = self.A.doc.bib[it.ref] if it.kind == 'wbib' else it.ref
+                adj, phys, note = wordlink.goto_text(self.docx, b.rt.text[:80], from_end=True, paragraph=True)
+                what = (f'Kaynakçanın {it.ref + 1}. girdisi' if it.kind == 'wbib' else 'Kaynakça girdisi')
             else:
                 p = self.A.doc.body[it.ref]
                 a0 = min([a for f in it.findings for a, b in f.spans] or [0])
@@ -816,7 +1359,7 @@ class MainWindow(QMainWindow):
             from ..report import build_report
             meta = f'{os.path.basename(self.docx)} · {os.path.basename(self.xlsx)}'
             try:
-                build_report(self.A, p, meta, self.A.styles)
+                build_report(self.A, p, meta, self.A.styles, self.hidden_findings)
             except Exception as e:
                 self._export_failed(p, e)
                 return
@@ -829,7 +1372,7 @@ class MainWindow(QMainWindow):
         if p:
             from ..export import export_xlsx
             try:
-                export_xlsx(self.A, p)
+                export_xlsx(self.A, p, self.hidden_findings)
             except Exception as e:
                 self._export_failed(p, e)
                 return
@@ -952,6 +1495,8 @@ class MainWindow(QMainWindow):
         self.wstate.merge(d)
         self.viewer.offsets.update(self.wstate.offsets)
         self.save_state()
+        if self.items:
+            self._apply_dismissals()
         self.refresh_tree()
         self.refresh_atlas()
         self._update_progress()
@@ -983,6 +1528,17 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, 'Kullanım', HELP)
 
     def closeEvent(self, e):
+        if self._thread is not None:
+            # çalışan QThread yok edilirse Qt programı çökertir: taramanın bitmesini bekle, sonucu yok say
+            self.status.showMessage('Tarama bitiriliyor…')
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                self._worker.finished.disconnect()
+                self._worker.failed.disconnect()
+                self._worker.progress.disconnect()
+                self._end_thread()
+            finally:
+                QApplication.restoreOverrideCursor()
         self.save_state()
         self.settings.setValue('geometry', self.saveGeometry())
         self.settings.setValue('state', self.saveState())
@@ -1013,6 +1569,11 @@ Ctrl+F — Ara
 Ctrl+G — Dipnot numarasına git
 Ctrl+Shift+C — Seçili kaydın doğrusunu kopyala
 Ctrl+Shift+W — Açık Word belgesinde ilgili dipnota / paragrafa git
+Ctrl+Shift+K — Word’de tezin KAYNAKÇA bölümündeki ilgili girdiye git
+Ctrl+Shift+E — Bilgiler listesinde ilgili satıra / hücreye git (Excel)
+Ctrl+Shift+L — Bu kaydın KAYNAK GÖSTER köprüsünü şimdi dene (yeniden taramadan)
+Ctrl+Del — Bulguyu kaldır (hata değil); ayrıntı panelindeki “geri al” ile geri gelir
+Alt+← / Alt+→ — Bulgunun ilgilendirdiği önceki / sonraki dipnot
 F1 — Kullanım kılavuzu
 F8 — Bulgular görünümü · F9 — Dipnot Atlası görünümü (bütün dipnotlar)
 Ctrl+T — Sıradaki tema

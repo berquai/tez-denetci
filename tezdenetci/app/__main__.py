@@ -46,7 +46,8 @@ def _selftest(app, w):
         'PDF modülü': _has_pdf(),
     }
     w.close()
-    lines = [f'{k}: {v}' for k, v in checks.items()]
+    ok = all(checks[k] for k in ('simge', 'lisans metinleri', 'kılavuz', 'PDF modülü'))
+    lines = [f'{k}: {v}' for k, v in checks.items()] + [f'SELFTEST: {"OK" if ok else "FAIL"}']
     out = os.path.join(app_dir(), 'selftest.txt') if is_portable() else None
     print('\n'.join(lines), flush=True)
     if out:
@@ -55,7 +56,7 @@ def _selftest(app, w):
                 fh.write('\n'.join(lines))
         except OSError:
             pass
-    app.quit()
+    app.exit(0 if ok else 1)
 
 
 def _has_pdf():

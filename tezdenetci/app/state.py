@@ -25,6 +25,9 @@ def item_key(A, it):
         return 'k:' + _h(it.ref.source.kay.text)
     if it.kind == 'eski':
         return 'e:' + _h(it.ref.rt.text)
+    if it.kind == 'wbib':
+        # tezdeki kaynakça girdisi: sırası değil metni (araya girdi eklense de işaretler yerinde kalır)
+        return 'wb:' + _h(A.doc.bib[it.ref].rt.text)
     return it.kind + ':' + _h(it.title + '|' + (it.findings[0].msg if it.findings else ''))
 
 
@@ -38,6 +41,33 @@ def legacy_finding_key(ikey, f):
     return ikey + '|' + _h(f.cat + '|' + f.msg)
 
 
+def _set_marks(on_map, off_map, keys, on):
+    now = time.time()
+    for k in keys:
+        if on:
+            on_map[k] = now
+            off_map.pop(k, None)
+        else:
+            on_map.pop(k, None)
+            off_map[k] = now
+    return now
+
+
+def _merge_marks(on_map, off_map, d_on, d_off):
+    """Başka bilgisayardan gelen işaretleri birleştirir; hangisi daha yeniyse (koyma ya da kaldırma) o geçerli."""
+    for k, t in (d_on or {}).items():
+        if off_map.get(k, 0) >= t:
+            continue          # bu işaret daha sonra geri alınmış
+        if k not in on_map or t > on_map[k]:
+            on_map[k] = t
+    for k, t in (d_off or {}).items():
+        if k in on_map and on_map[k] <= t:
+            del on_map[k]
+            off_map[k] = t
+        elif k not in on_map:
+            off_map[k] = max(t, off_map.get(k, 0))
+
+
 def state_path_for(docx):
     if not docx:
         return None
@@ -49,6 +79,8 @@ class WorkState:
     def __init__(self):
         self.reviewed = {}      # finding_key -> zaman damgası
         self.removed = {}       # geri alınan işaretler -> zaman damgası (eşitlemede silinme de taşınsın)
+        self.dismissed = {}     # 'Bulguyu kaldır' ile hata olmadığı bildirilen bulgular -> zaman damgası
+        self.restored = {}      # kaldırması geri alınan bulgular -> zaman damgası
         self.offsets = {}       # pdf adı -> kayma
         self.last = None        # item_key
         self.theme = None
@@ -61,11 +93,8 @@ class WorkState:
         """Başka bir bilgisayardan gelen durumu birleştirir: işaretler birleşim, kaymalar ve son kayıt daha yeni olandan."""
         if not d:
             return
-        for k, t in (d.get('reviewed') or {}).items():
-            if self.removed.get(k, 0) >= t:
-                continue          # bu işaret daha sonra geri alınmış
-            if k not in self.reviewed or t > self.reviewed[k]:
-                self.reviewed[k] = t
+        _merge_marks(self.reviewed, self.removed, d.get('reviewed'), d.get('removed'))
+        _merge_marks(self.dismissed, self.restored, d.get('dismissed'), d.get('restored'))
         newer = d.get('updated', 0) >= self.updated
         for k, v in (d.get('offsets') or {}).items():
             if newer or k not in self.offsets:
@@ -75,30 +104,20 @@ class WorkState:
             self.theme = d.get('theme') or self.theme
             self.custom_theme = d.get('custom_theme') or self.custom_theme
             self.updated = max(self.updated, d.get('updated', 0))
-        # açıkça geri alınan işaretler
-        for k, t in (d.get('removed') or {}).items():
-            if k in self.reviewed and self.reviewed[k] <= t:
-                del self.reviewed[k]
-                self.removed[k] = t
-            elif k not in self.reviewed:
-                self.removed[k] = max(t, self.removed.get(k, 0))
 
     def to_dict(self):
         return {'program': 'Tez Denetçi', 'version': VERSION, 'updated': self.updated, 'machine': self.machine,
-                'reviewed': self.reviewed, 'removed': self.removed or {}, 'offsets': self.offsets,
-                'last': self.last, 'theme': self.theme, 'custom_theme': self.custom_theme}
+                'reviewed': self.reviewed, 'removed': self.removed or {},
+                'dismissed': self.dismissed, 'restored': self.restored,
+                'offsets': self.offsets, 'last': self.last, 'theme': self.theme, 'custom_theme': self.custom_theme}
 
     # ---------------------------------------------------------------- işaretler
     def mark(self, keys, on=True):
-        now = time.time()
-        for k in keys:
-            if on:
-                self.reviewed[k] = now
-                self.removed.pop(k, None)
-            else:
-                self.reviewed.pop(k, None)
-                self.removed[k] = now
-        self.updated = now
+        self.updated = _set_marks(self.reviewed, self.removed, keys, on)
+
+    def dismiss(self, keys, on=True):
+        """Bulguyu kaldırır (on=True) ya da kaldırmayı geri alır."""
+        self.updated = _set_marks(self.dismissed, self.restored, keys, on)
 
     def migrate(self, pairs):
         """Eski kimlikle işaretlenmiş kayıtları yeni kimliğe taşır. pairs: [(eski, yeni)]"""

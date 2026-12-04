@@ -23,21 +23,25 @@ def _badge(level):
     return f'<span class="lv lv-{level}">{LEVEL_TR[level]}</span>'
 
 
-def _finding_li(f, n=1):
+def _finding_li(f, n=1, A=None):
+    from .places import place
     det = f'<div class="det">{f.detail}</div>' if f.detail else ''
+    yer = place(A, f) if A is not None else ''
+    det = (f'<div class="yer">Yer: {E(yer)}</div>' if yer else '') + det
     fix = ''
     if f.fix is not None:
         fix = (f'<div class="fixline"><span class="fixlbl">Eklenecek girdi</span>'
                f'<span class="cite rich">{f.fix.to_html()}</span>'
                f'<button class="copy" type="button">Kopyala</button></div>')
+    cnt = f' <span class="cnt">×{n}</span>' if n > 1 else ''
     return (f'<li class="f" data-level="{f.level}" data-cat="{E(f.cat)}">{_badge(f.level)}'
-            f'<span class="cat">{E(f.cat)}</span><span class="msg">{E(f.msg)}{f' <span class="cnt">×{n}</span>' if n > 1 else ''}</span>{det}{fix}</li>')
+            f'<span class="cat">{E(f.cat)}</span><span class="msg">{E(f.msg)}{cnt}</span>{det}{fix}</li>')
 
 
 STYLES = {'dipnot': ('Times New Roman', 10.0), 'kaynakca': ('Times New Roman', 11.0), 'govde': ('Times New Roman', 12.0)}
 
 
-def _card(kind, ref_label, anchor, rt, fixed, findings, extra_head=''):
+def _card(kind, ref_label, anchor, rt, fixed, findings, extra_head='', A=None):
     font, pt = STYLES.get(kind, ('Times New Roman', 12.0))
     lv = min((LEVELS[f.level] for f in findings), default=9)
     worst = [k for k, v in LEVELS.items() if v == lv]
@@ -49,7 +53,7 @@ def _card(kind, ref_label, anchor, rt, fixed, findings, extra_head=''):
     for f in sorted(findings, key=lambda f: LEVELS[f.level]):
         key = (f.level, f.cat, f.msg, f.detail)
         groups.setdefault(key, []).append(f)
-    items = ''.join(_finding_li(fs[0], len(fs)) for fs in groups.values())
+    items = ''.join(_finding_li(fs[0], len(fs), A) for fs in groups.values())
     fix_html = ''
     if changed:
         fix_html = (f'<div class="fixline" data-font="{E(font)}" data-pt="{pt:g}"><span class="fixlbl">Olması gereken</span>'
@@ -62,19 +66,28 @@ def _card(kind, ref_label, anchor, rt, fixed, findings, extra_head=''):
             f'{fix_html}<ul class="fl">{items}</ul></article>')
 
 
-def build_report(A, out_path, meta, styles=None):
+def build_report(A, out_path, meta, styles=None, hidden=()):
+    """hidden: kullanıcının 'Bulguyu kaldır' ile kaldırdığı bulgular; raporda gösterilmez, düzeltmeleri uygulanmaz."""
+    from .rules import skipped_ops
     if styles:
         STYLES.update(styles)
+    skip = skipped_ops(A.findings, hidden)
+    hidden = {id(f) for f in hidden}
+    findings = [f for f in A.findings if id(f) not in hidden]
+    excel_findings = [f for f in A.excel_findings if id(f) not in hidden]
     doc = A.doc
     by_fn = defaultdict(list)
     by_bib = defaultdict(list)
     by_body = defaultdict(list)
     general = []
-    for f in A.findings:
+    missing = []      # atıf yapılmış ama tezdeki kaynakçada olmayan kaynaklar
+    for f in findings:
         if f.where == 'dipnot':
             by_fn[f.ref].append(f)
         elif f.where == 'kaynakca':
             by_bib[f.ref].append(f)
+        elif f.where == 'genel' and f.cat == 'Kaynakça':
+            missing.append(f)
         elif f.where == 'govde':
             if isinstance(f.ref, int) and f.cat not in ('Dipnot konumu',):
                 by_body[f.ref].append(f)
@@ -82,8 +95,8 @@ def build_report(A, out_path, meta, styles=None):
                 general.append(f)
         else:
             general.append(f)
-    allf = A.findings + A.excel_findings
-    cnt_x = Counter(f.level for f in A.excel_findings)
+    allf = findings + excel_findings
+    cnt_x = Counter(f.level for f in excel_findings)
 
     # ---------------- dipnotlar
     fn_cards = []
@@ -93,49 +106,61 @@ def build_report(A, out_path, meta, styles=None):
         src = ', '.join(sorted({c.source.sid + (' tam' if c.form == 'tam' else ' kısa') for c in cits}))
         head = (f'<span class="where">{E(f.heading[:70])}</span>'
                 f'<span class="src" title="Kaynak Kütüğü kimliği">{E(src)}</span>')
-        fixed = A.fixed_footnote(f.num) if A.fn_ops.get(f.num) else None
-        fn_cards.append(_card('dipnot', f'Dipnot {f.num}', f'dn{f.num}', f.rt, fixed, fs, head))
+        fixed = A.fixed_footnote(f.num, skip) if A.fn_ops.get(f.num) else None
+        fn_cards.append(_card('dipnot', f'Dipnot {f.num}', f'dn{f.num}', f.rt, fixed, fs, head, A))
 
     gen_cards = ''.join(f'<article class="card w-{g.level}" data-levels="{g.level}" data-cats="{E(g.cat)}" data-search="{E(g.msg.lower())}">'
-                        f'<ul class="fl">{_finding_li(g)}</ul></article>' for g in sorted(general, key=lambda g: LEVELS[g.level]))
+                        f'<ul class="fl">{_finding_li(g, 1, A)}</ul></article>' for g in sorted(general, key=lambda g: LEVELS[g.level]))
 
     # ---------------- gövde
     body_cards = []
     for i, fs in sorted(by_body.items()):
         p = doc.body[i]
-        fixed = A.fixed_body(i) if A.body_ops.get(i) else None
-        body_cards.append(_card('govde', f'Paragraf {i + 1}', f'p{i}', p.rt, fixed, fs,
-                                f'<span class="where">{E(p.heading[:70])}</span>'))
+        fixed = A.fixed_body(i, skip) if A.body_ops.get(i) else None
+        body_cards.append(_card('govde', 'Gövde metni', f'p{i}', p.rt, fixed, fs,
+                                f'<span class="where">{E(p.heading[:70])}</span>', A))
+
+    # ---------------- tezin KAYNAKÇA bölümü (Word): girdi girdi denetim
+    wbib_cards = []
+    for i, fs in sorted((k, v) for k, v in by_bib.items() if isinstance(k, int)):
+        b = doc.bib[i]
+        fixed = A.fixed_bib(i, skip) if A.bib_ops.get(i) else None
+        s = A.bib_match.get(i)
+        head = f'<span class="src">{"Excel karşılığı " + E(s.sid) if s is not None else "Excel’de karşılığı yok"}</span>'
+        wbib_cards.append(_card('kaynakca', f'Tezdeki kaynakça · {i + 1}. girdi', f'wb{i}', b.rt, fixed, fs, head, A))
+    for f in missing:
+        wbib_cards.append(f'<article class="card w-{f.level}" data-levels="{f.level}" data-cats="{E(f.cat)}" '
+                          f'data-search="{E(f.msg.lower())}"><header><span class="ref">Tezdeki kaynakça · EKSİK girdi</span></header>'
+                          f'<ul class="fl">{_finding_li(f, 1, A)}</ul></article>')
+    for b in A.word_only:
+        f0 = A.word_only_findings[id(b)]
+        if id(f0) in hidden:
+            continue
+        bib_findings_wo = [f0]
+        wbib_cards.append(_card('kaynakca', 'Tezdeki kaynakça · Excel’de karşılığı yok', 'kw', b.rt, None, bib_findings_wo, '', A))
 
     # ---------------- kaynakça (kütükten yeniden üretilen)
-    from .rules import Finding
     bib_cards = []
     bib_findings = []
     for e in A.bibliography:
-        fs = [Finding('oneri', 'Otomatik düzeltme', 'kaynakca', e.source.sid, 'Otomatik: ' + ch) for ch in e.changes]
-        fs += [Finding('uyari', 'Kontrol et', 'kaynakca', e.source.sid, fl) for fl in e.flags]
+        fs = [f for f in e.findings if id(f) not in hidden]
         if not fs:
             continue
         bib_findings += fs
-        head = (f'<span class="where">{"İlk 500 satır · gözle kontrol edilmiş bölge" if e.verified else ""}</span>'
-                f'<span class="src">{E(e.source.sid)} · Excel {e.first_num}. dipnot</span>')
-        bib_cards.append(_card('kaynakca', 'Kaynakça', f'k{e.source.sid}', e.old, e.new, fs, head))
-    for b in A.word_only:
-        f0 = Finding('uyari', 'Kütükte yok', 'kaynakca', None,
-                     'Eski Word kaynakçasında var ama Excel kütüğünde yok. Tezde hâlâ atıf alıyorsa Excel’e eklenmeli; yoksa yeni kaynakçaya girmeyecek.')
-        bib_findings.append(f0)
-        bib_cards.append(_card('kaynakca', 'Eski kaynakça', 'kw', b.rt, None, [f0], ''))
+        head = f'<span class="src">{E(e.source.sid)} · Excel {e.first_num}. dipnot</span>'
+        bib_cards.append(_card('kaynakca', 'Yeni kaynakça (Excel’den)', f'k{e.source.sid}', e.old, e.new, fs, head, A))
+    bib_findings += [A.word_only_findings[id(b)] for b in A.word_only if id(A.word_only_findings[id(b)]) not in hidden]
     full_bib = ''.join(f'<p class="bibp">{e.new.to_html()}</p>' for e in A.bibliography)
     caps_only = []
 
     # ---------------- excel
     ex_groups = defaultdict(list)
-    for f in A.excel_findings:
+    for f in excel_findings:
         ex_groups[f.cat].append(f)
     ex_html = []
     for cat, fs in sorted(ex_groups.items(), key=lambda x: (min(LEVELS[f.level] for f in x[1]), x[0])):
         lv = min(fs, key=lambda f: LEVELS[f.level]).level
-        items = ''.join(_finding_li(f) for f in sorted(fs, key=lambda f: LEVELS[f.level]))
+        items = ''.join(_finding_li(f, 1, A) for f in sorted(fs, key=lambda f: LEVELS[f.level]))
         ex_html.append(f'<details class="grp" {"open" if len(fs) <= 12 else ""}><summary>{_badge(lv)}<b>{E(cat)}</b>'
                        f'<span class="n">{len(fs)}</span></summary><ul class="fl">{items}</ul></details>')
 
@@ -155,9 +180,9 @@ def build_report(A, out_path, meta, styles=None):
 <tr><th>“vd.” öncesi</th><td>{'virgüllü: “X, vd.”' if m['vd'] == ',' else 'virgülsüz: “X vd.”'} ({m['vd_counts'].get(',', 0)} / {m['vd_counts'].get(' ', 0)})</td></tr>
 <tr><th>Kısa dipnotta iki yazar</th><td>{'virgülle: “Doğan, Yardımcı”' if m['kisa_authors'] == ',' else '“ve” ile'} ({m['kisa_author_counts'].get(',', 0)} / {m['kisa_author_counts'].get('ve', 0)})</td></tr>
 <tr><th>Kanun numarası</th><td>“Kanun No{E(m['kanun_no'])}” ({m['kanun_no_counts'].get('.', 0)} / {m['kanun_no_counts'].get(':', 0)})</td></tr>
-<tr><th>Sayfa aralığı</th><td>kısa tire (s. 12-15)</td></tr>
+<tr><th>Sayfa aralığı</th><td>{'kısa tire (s. 12-15)' if m['page_dash'] == '-' else 'uzun tire (s. 12–15)'}</td></tr>
 </table>
-<p>Senin koyduğun kurallar:</p>
+<p>Sabit kurallar:</p>
 <ul class="plain">
 <li>İlk kullanımda tam dipnot, sonrakilerde kısa dipnot.</li>
 <li>Aynı paragrafta ardışık cümlelerde aynı kaynak → tek dipnot (s. 44-45 / s. 145, 162).</li>
@@ -166,14 +191,14 @@ def build_report(A, out_path, meta, styles=None):
 <li>İtalik adın ardından gelen ek ve noktalama düz; tırnak işaretleri düz. Başlığın parçası olan parantezler serbest.</li>
 <li>Gazete manşetleri kaynaktaki gibi kalır (büyük harf ve yazım denetimi yapılmaz).</li>
 <li>Tez künyelerinde enstitü, anabilim dalı ve şehir bulunur (danışman isteği).</li>
-<li>Şehir adı yok; “izlek” yasak.</li>
+<li>“izlek” kelimesi kullanılmaz.</li>
 </ul>
 <p class="note">Başlığın nerede bittiği sezgisel bulunur; bu yüzden kaynakçada yalnızca <b>tamamen düz yazılmış</b> başlıklar otomatik italikleştirilir, senin verdiğin italiklere dokunulmaz.</p>
 </div>'''
 
     n_fn_err = sum(1 for f in doc.footnotes if by_fn.get(f.num))
     allf = allf + bib_findings
-    cnt = Counter(f.level for f in A.findings + bib_findings)
+    cnt = Counter(f.level for f in findings + bib_findings)
     cats_all = sorted({f.cat for f in allf})
     cat_chips = ''.join(f'<button class="chip" data-cat="{E(c)}" type="button">{E(c)}</button>' for c in cats_all)
 
@@ -186,16 +211,19 @@ def build_report(A, out_path, meta, styles=None):
             .replace('%%DATE%%', datetime.now().strftime('%d.%m.%Y %H:%M'))
             .replace('%%STATS%%', stat('Hata', cnt.get('hata', 0), 's-hata') + stat('Uyarı', cnt.get('uyari', 0), 's-uyari') +
                      stat('Öneri', cnt.get('oneri', 0), 's-oneri') + stat('Bilgi', cnt.get('bilgi', 0), 's-bilgi'))
-            .replace('%%SUMMARY%%', SUMMARY_FN(A, n_fn_err, len(caps_only)))
+            .replace('%%SUMMARY%%', SUMMARY_FN(A, findings, n_fn_err, len(caps_only)))
             .replace('%%CHIPS%%', cat_chips)
             .replace('%%FNSTYLE%%', E(f"{STYLES['dipnot'][0]} {STYLES['dipnot'][1]:g} pt"))
             .replace('%%N_FN%%', str(n_fn_err))
             .replace('%%N_BODY%%', str(len(body_cards) + sum(1 for g in general if g.where == 'govde')))
-            .replace('%%N_BIB%%', str(len(bib_cards)))
+            .replace('%%N_BIB%%', str(len(wbib_cards) + len(bib_cards)))
+            .replace('%%WBIB%%', ''.join(wbib_cards) or '<p class="hint">Tezdeki kaynakçada bulgu yok.</p>')
+            .replace('%%N_WBIB%%', str(len(wbib_cards)))
+            .replace('%%N_NEWBIB%%', str(len(bib_cards)))
             .replace('%%N_BIBALL%%', str(len(A.bibliography)))
             .replace('%%BIBFULL%%', full_bib)
             .replace('%%BIBFONT%%', E(STYLES['kaynakca'][0])).replace('%%BIBPT%%', f"{STYLES['kaynakca'][1]:g}")
-            .replace('%%N_EX%%', str(len(A.excel_findings)))
+            .replace('%%N_EX%%', str(len(excel_findings)))
             .replace('%%N_SYNC%%', str(len(A.sync)))
             .replace('%%FN%%', gen_cards.replace('data-levels', 'data-gen="1" data-levels') + ''.join(fn_cards))
             .replace('%%BODY%%', ''.join(body_cards) + ''.join(
@@ -212,15 +240,18 @@ def build_report(A, out_path, meta, styles=None):
         fh.write(page)
 
 
-def SUMMARY_FN(A, n_fn_err, n_caps):
+def SUMMARY_FN(A, findings, n_fn_err, n_caps):
     doc = A.doc
-    first_err = sum(1 for f in A.findings if f.cat == 'İlk kullanım')
-    merge = sum(1 for f in A.findings if f.cat == 'Birleştirme' and f.level == 'hata')
-    it_fn = sum(1 for f in A.findings if f.cat == 'İtalik' and f.where == 'dipnot' and f.level == 'hata')
-    caps_fn = sum(1 for f in A.findings if f.cat == 'Büyük harf' and f.where == 'dipnot')
+    first_err = sum(1 for f in findings if f.cat == 'İlk kullanım')
+    merge = sum(1 for f in findings if f.cat == 'Birleştirme' and f.level == 'hata')
+    it_fn = sum(1 for f in findings if f.cat == 'İtalik' and f.where == 'dipnot' and f.level == 'hata')
+    caps_fn = sum(1 for f in findings if f.cat == 'Büyük harf' and f.where == 'dipnot')
+    n_fn = len(doc.footnotes)
+    n_match = sum(1 for f in doc.footnotes if A.fn_cits.get(f.num))
+    match_txt = ('dipnotun tamamı' if n_match == n_fn else f'dipnottan <b>{n_match}</b> tanesi')
     return f'''
 <ul class="sum">
-<li><b>{len(doc.footnotes)}</b> dipnotun tamamı Kaynak Kütüğü’ndeki <b>{len(A.sources)}</b> kaynaktan biriyle eşleşti; <b>{n_fn_err}</b> dipnotta en az bir bulgu var.</li>
+<li><b>{n_fn}</b> {match_txt} Kaynak Kütüğü’ndeki <b>{len(A.sources)}</b> kaynaktan biriyle eşleşti; <b>{n_fn_err}</b> dipnotta en az bir bulgu var.</li>
 <li>İlk kullanım / kısa dipnot sırası: <b>{'temiz' if not first_err else str(first_err) + ' hata'}</b>.</li>
 <li>Danışman birleştirme kuralı: <b>{merge}</b> dipnot çifti birleştirilmeli.</li>
 <li>Dipnotlarda <b>{it_fn}</b> italik hatası, <b>{caps_fn}</b> büyük harf hatası.</li>
@@ -304,6 +335,8 @@ li.f:first-child{border-top:0}
 .cat{font-size:12px;color:var(--mute)}
 .msg{flex:1 1 300px}
 .det{flex-basis:100%;font-size:13px;color:var(--mute);padding:4px 0 2px}
+.yer{flex-basis:100%;font-size:12.5px;color:var(--accent);padding:2px 0 0}
+h2.sec{font:600 18px/1.3 Georgia,"Times New Roman",serif;margin:18px 0 6px}
 .diff{font-family:"Times New Roman",Georgia,serif;font-size:14.5px;color:var(--ink)}
 .diff div{margin:2px 0}
 .d-del{background:var(--mark-h);text-decoration:line-through;text-decoration-thickness:1px}
@@ -362,7 +395,12 @@ a{color:var(--accent)}
 </section>
 <section class="tab" id="t-body">%%BODY%%</section>
 <section class="tab" id="t-bib">
-<p class="hint">Word’deki eski kaynakça yok sayıldı; kaynakça Excel kütüğünün kaynakça sütunundan <b>yeniden üretildi</b> (%%N_BIBALL%% girdi, Türkçe abece, isimsiz gazete haberleri başta, aynı yazarda tek yazarlı eserler önce). Kesin düzeltmeler (görünmez karakter, Resmî Gazete italiği, tamamen düz kalmış dergi/kitap adı, büyük harf) otomatik uygulandı ve aşağıda tek tek listelendi; emin olunamayanlar yalnızca <b>Kontrol et</b> olarak işaretlendi. Gazete manşetlerine dokunulmadı. Tamamı <b>Kaynakca.docx</b> dosyasında tezin kendi “akaynaka” biçemiyle hazır.</p>
+<p class="hint">Bu sekmede iki ayrı şey var: <b>1)</b> tezinizin KAYNAKÇA bölümünün girdi girdi denetimi (hata tezin içinde), <b>2)</b> Bilgiler Listesi’nin KAYNAKÇA sütunundan yeniden üretilen yeni kaynakçanın notları (hata ya da düzeltme Excel’deki metinde). Her bulgunun altındaki <b>Yer</b> satırı hangisi olduğunu söyler.</p>
+<h2 class="sec">1. Tezin KAYNAKÇA bölümü (Word) <span class="cnt">%%N_WBIB%% kayıt</span></h2>
+<p class="hint">Tezdeki kaynakça girdileri tek tek denetlendi: noktalama, italik, büyük harf, alfabetik sıra, mükerrer girdi, Bilgiler Listesi’ndeki karşılığından farkı. Dipnotlarda atıf yapılıp kaynakçada bulunmayan kaynaklar “EKSİK girdi” olarak, eklenecek metniyle gösterilir.</p>
+%%WBIB%%
+<h2 class="sec">2. Excel’den üretilen yeni kaynakça <span class="cnt">%%N_NEWBIB%% kayıt</span></h2>
+<p class="hint">Kaynakça Bilgiler Listesi’nin KAYNAKÇA sütunundan <b>yeniden üretildi</b> (%%N_BIBALL%% girdi, Türkçe abece, isimsiz gazete haberleri başta, aynı yazarda tek yazarlı eserler önce). Kesin düzeltmeler (görünmez karakter, Resmî Gazete italiği, tamamen düz kalmış dergi/kitap adı, büyük harf) otomatik uygulandı ve aşağıda tek tek listelendi; emin olunamayanlar yalnızca <b>Kontrol et</b> olarak işaretlendi. Gazete manşetlerine dokunulmadı. Tamamı Dışa aktar › <b>Word: yeni kaynakça</b> ile tezin kendi “akaynaka” biçeminde alınır.</p>
 %%BIB%%
 <details class="grp"><summary><span class="lv lv-bilgi">Tam</span><b>Yeni kaynakçanın tamamı</b><span class="n">%%N_BIBALL%%</span></summary>
 <div class="fixline" data-font="%%BIBFONT%%" data-pt="%%BIBPT%%"><span class="fixlbl">Tümü</span><div class="cite rich bibfull">%%BIBFULL%%</div><button class="copy" type="button">Kopyala</button></div>

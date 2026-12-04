@@ -42,7 +42,25 @@ KULLANIM
 - Paneller sürüklenebilir; başlığına çift tıklayınca ayrı pencere olur (ikinci ekranda PDF).
 - Word’de göster (Ctrl+Shift+W): açık Word belgesinde seçili dipnotun metindeki numarasına
   (ya da bulgulu paragrafa) gider ve kaçıncı sayfada olduğunu söyler. “Dipnot metnine git”
-  sayfa altındaki dipnot metnini seçer. Word kapalıysa belgeyi kendisi açar.
+  sayfa altındaki dipnot metnini seçer. Word kapalıysa belgeyi kendisi açar; pencere öne gelir.
+- Kaynakçada göster (Ctrl+Shift+K): Word’de tezin KAYNAKÇA bölümündeki ilgili girdiyi doğrudan seçer
+  (dipnotta atıf yapılan kaynağın girdisi; eksik girdide eklenmesi gereken yer).
+- Excel’de göster (Ctrl+Shift+E): Bilgiler Listesi’nde kaydın satırına gider ve ilgili hücreyi seçer.
+- KAYNAK GÖSTER köprüleri: Bilgiler Listesi’ndeki her satırın köprüsü denenir; açılmayan, başka dosyaya
+  giden ve denetlenemeyen (formülle hesaplanan) köprüler “Kırık köprü” olarak hücre hücre listelenir.
+- Köprüyü denetle (Ctrl+Shift+L): seçili kaydın köprüsünü yeniden taramadan o anda dener. Liste Excel’de
+  açıksa kaydedilmemiş düzeltme de görülür.
+- Görünmez karakter bulgusu: çoğunlukla bölünmez boşluk (NBSP). Normal boşluk gibi görünür ama Word satırı
+  orada bölmez. Web/PDF/Excel’den kopyalamayla gelir. Word’de topluca: Ctrl+H, Aranan: ^s, Yeni değer: boşluk.
+- Bulguyu kaldır (Ctrl+Del): hata olmayan bir bulguyu kaldırır; listeden, rapordan ve düzeltmeden
+  çıkar. Ayrıntı panelindeki “geri al” ile geri gelir; “Kaldırılanlar” kutusu bunları da listeler.
+- Bir bulgu birden çok dipnotu ilgilendiriyorsa ◀ ▶ düğmeleri (Alt+← / Alt+→) dipnotlar arasında gezdirir;
+  yanındaki listeden dipnotun Word’de ve/veya Excel’de de gösterilmesi seçilir. Excel bulgusu birden çok
+  hücreyi ilgilendiriyorsa ◀ ▶ Excel’de hücreden hücreye gider.
+- Her bulgunun altındaki “Yer:” satırı hatanın nerede olduğunu söyler (ör. “Tezin KAYNAKÇA bölümü, 34. girdi”,
+  “Bilgiler Listesi (Excel), 57. satır, KISA DİPNOT (C) sütunu”).
+- Tezdeki kaynakça (Word) grubu: tezin KAYNAKÇA bölümündeki her girdi ayrı kayıt olarak denetlenir; atıf yapılıp
+  kaynakçada olmayan kaynaklar “EKSİK” kaydıyla, eklenecek metinle gösterilir.
 - Dipnot Atlası (F9): hatalı ya da hatasız BÜTÜN dipnotların listesi; tıklayınca kaynak atıf yapılan
   sayfada açılır. Örneğin tez savunmasında jüri bir dipnotu sorduğunda Ctrl+G ile numarasına gidilir.
   Bulgular görünümüne F8 ile dönülür.
@@ -74,7 +92,8 @@ KULLANIM
 
 KISAYOLLAR
 F5 tara · Ctrl+F ara · Ctrl+G dipnota git · Ctrl+Shift+C doğrusunu kopyala
-Ctrl+Shift+W Word’de göster · Ctrl+D incelendi · F8 Bulgular · F9 Dipnot Atlası · Ctrl+T tema · F1 kılavuz
+Ctrl+Shift+W Word’de göster · Ctrl+Shift+K Kaynakçada göster · Ctrl+Shift+E Excel’de göster · Ctrl+Shift+L köprüyü denetle · Ctrl+D incelendi · Ctrl+Del bulguyu kaldır
+Alt+← / Alt+→ ilgili dipnotlar · F8 Bulgular · F9 Dipnot Atlası · Ctrl+T tema · F1 kılavuz
 
 Uygulama hiçbir dosyanızı değiştirmez ve internete bağlanmaz; yalnızca okur.
 (“Word’de göster” Word’de yalnızca imleci taşır; metne dokunmaz.)

@@ -21,6 +21,14 @@ def tr_lower(s):
     return s.replace('İ', 'i').replace('I', 'ı').lower()
 
 
+_SEARCH_FOLD = str.maketrans({'ı': 'i', 'â': 'a', 'î': 'i', 'û': 'u'})
+
+
+def search_fold(s):
+    """Arama için: Türkçe küçük harf, i/ı ve şapka farkı yok sayılır ('istanbul' → 'İstanbul'u bulur)."""
+    return tr_lower(s or '').translate(_SEARCH_FOLD)
+
+
 def tr_upper_char(c):
     return {'i': 'İ', 'ı': 'I'}.get(c, c.upper())
 
